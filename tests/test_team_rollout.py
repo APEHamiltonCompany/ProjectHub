@@ -123,6 +123,20 @@ class AutoCreateRunTests(unittest.TestCase):
         self.assertIn("m1", self.state()["pending"])
         self.assertIn("found 1", snap["auto_create"]["blocked"])
 
+    def test_reassigned_numbers_are_ignored_and_folder_not_scanned(self):
+        old = self.vault / "_Reassigned" / "Acme SO-100001"
+        old.mkdir(parents=True)
+        (old / "Acme SO-100001.md").write_text("---\nlevel: L2\n---\n", encoding="utf-8")
+        self.state_path.write_text(json.dumps({
+            "reassigned_projects": {"SO-100001": {"id": "r1", "to": "New Owner", "numbers": ["SO-100001", "0209999"]}},
+            "pending": {"old": {"status": "new", "parsed": {"so": ["SO-100001"]}}},
+        }), encoding="utf-8")
+        snap = self.run_tracker()
+        self.assertEqual([row["name"] for row in snap["projects"]], ["Beta SO-100002"])
+        self.assertEqual(self.state()["pending"], {})
+        self.assertEqual(self.state().get("auto_created"), [])
+        self.assertEqual(snap.get("unmatched") or [], [])
+
     def test_off_by_default(self):
         self.config.write_text(yaml.safe_dump(dict(self.cfg, auto_create_projects=False)), encoding="utf-8")
         snap = self.run_tracker()

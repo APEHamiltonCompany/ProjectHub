@@ -374,8 +374,9 @@ class HubSyncTests(unittest.TestCase):
         self.assertIn("board-col-archived", page)
         self.assertIn('data-action="project-unarchive" data-key="SO-100003"', page)
         self.assertIn('<span class="badge archived"', page)
-        page = self.app.test_client().get("/projects?stage=Completion", headers=HOST).get_data(as_text=True)
-        self.assertIn('<option value="Completion" selected>', page)
+        page = self.app.test_client().get("/projects?stage=Fabrication", headers=HOST).get_data(as_text=True)
+        self.assertIn('<option value="Fabrication" selected>', page)
+        self.assertNotIn('class="stage-pick" data-key="SO-100003"', page)
         self.assertIn('data-action="sync-preview"', page)
 
 

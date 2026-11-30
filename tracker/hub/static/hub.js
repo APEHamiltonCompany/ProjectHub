@@ -749,6 +749,17 @@
         window.location.reload();
       }).catch(function (error) { busy(target, false); fail(error); });
     }
+    if (action === "transfer-merge-open") { return mergeOpen(target.getAttribute("data-id")); }
+    if (action === "transfer-merge-close") { document.getElementById("merge-" + target.getAttribute("data-id")).hidden = true; return; }
+    if (action === "transfer-merge") { return mergeSend(target); }
+    if (action === "transfer-cancel") {
+      if (!window.confirm("Cancel this transfer? The project stays with its current owner.")) { return; }
+      busy(target, true);
+      return post("/api/team/transfer/cancel", { id: target.getAttribute("data-id") }).then(function () {
+        toast("Transfer cancelled");
+        window.location.reload();
+      }).catch(function (error) { busy(target, false); fail(error); });
+    }
     if (action === "transfer-ack") {
       return post("/api/team/transfer/ack", { id: target.getAttribute("data-id"), side: target.getAttribute("data-side") }).then(function () { window.location.reload(); }).catch(fail);
     }
@@ -1083,7 +1094,7 @@
   function openProjectFolder(button) {
     var where = button.getAttribute("data-where") || "";
     if (where) {
-      post("/api/projects/open_folder", { where: where, name: button.getAttribute("data-name") }).catch(fail);
+      post("/api/projects/open_folder", { where: where, name: button.getAttribute("data-name"), what: button.getAttribute("data-what") || "" }).catch(fail);
       return;
     }
     post("/api/open", { key: button.getAttribute("data-key"), what: "folder" }).catch(fail);
@@ -1245,6 +1256,47 @@
     document.getElementById("team-reassign-from").textContent = teamPick.from;
     box.hidden = false;
     box.scrollIntoView({ block: "nearest" });
+  }
+
+  function mergeFill(row, folders, filter) {
+    var pick = row.querySelector(".merge-pick");
+    var words = (filter || "").toLowerCase().split(/\s+/).filter(Boolean);
+    pick.innerHTML = "";
+    folders.forEach(function (item) {
+      var text = item.rel.toLowerCase();
+      if (words.some(function (w) { return text.indexOf(w) < 0; })) { return; }
+      var option = document.createElement("option");
+      option.value = item.folder;
+      option.textContent = (item.match ? "\u2605 " : "") + item.rel;
+      pick.appendChild(option);
+    });
+    var first = folders.filter(function (item) { return item.match; })[0];
+    if (first && !words.length) { pick.value = first.folder; }
+  }
+
+  function mergeOpen(id) {
+    var row = document.getElementById("merge-" + id);
+    row.hidden = false;
+    fetch("/api/team/transfer/merge-candidates?id=" + encodeURIComponent(id)).then(function (r) {
+      return r.json().then(function (data) { if (!r.ok) { throw new Error(data.error || ("HTTP " + r.status)); } return data; });
+    }).then(function (data) {
+      row._folders = data.folders || [];
+      mergeFill(row, row._folders, "");
+      var filter = row.querySelector(".merge-filter");
+      filter.oninput = function () { mergeFill(row, row._folders, filter.value); };
+    }).catch(fail);
+  }
+
+  function mergeSend(button) {
+    var id = button.getAttribute("data-id");
+    var folder = document.getElementById("merge-" + id).querySelector(".merge-pick").value;
+    if (!folder) { toast("Pick a folder first"); return; }
+    if (!window.confirm("Copy the previous owner's files into\n" + folder + " ?\n\nNothing there is overwritten.")) { return; }
+    busy(button, true);
+    post("/api/team/transfer/merge", { id: id, folder: folder }).then(function (data) {
+      toast("Merged: " + data.copied + " copied, " + data.renamed + " kept both, " + data.skipped + " identical skipped", 8000);
+      window.setTimeout(function () { window.location.reload(); }, 1500);
+    }).catch(function (error) { busy(button, false); fail(error); });
   }
 
   function teamReassignSend(button) {
@@ -1449,6 +1501,7 @@
     "conflict": "changed on both: saved beside the R: file as (offline date)",
     "newer": "newer in backup (no sync record yet)",
     "old": "only in the older backup copy (from before the first backup)",
+    "older": "only in the backup, created before the last backup: probably deleted on R:",
     "deleted": "deleted in backup: tick to delete from R:"
   };
 
@@ -1495,11 +1548,16 @@
     post("/api/backup/import/preview", {}).then(function (data) {
       busy(button, false);
       var items = data.items || [];
-      if (state) { state.textContent = items.length + " file" + (items.length === 1 ? "" : "s") + " changed in the backup." + ((data.errors || []).length ? " " + data.errors.join("; ") : ""); }
+      var skipped = (data.skipped || []).map(function (s) { return s.folder + " (" + s.files + " file" + (s.files === 1 ? "" : "s") + ", already in " + s.matched + ")"; });
+      if (state) {
+        state.textContent = items.length + " file" + (items.length === 1 ? "" : "s") + " changed in the backup." +
+          (skipped.length ? " Skipped old copies of projects already on R: " + skipped.join("; ") + "." : "") +
+          ((data.errors || []).length ? " " + data.errors.join("; ") : "");
+      }
       body.innerHTML = items.map(function (item) {
         return "<tr><td><input type=\"checkbox\" class=\"backup-pick\" data-pair=\"" + esc(item.pair) + "\" data-rel=\"" + esc(item.rel) + "\"" +
           (item.checked ? " checked" : "") + " aria-label=\"Import " + esc(item.rel) + "\"></td><td>" + esc(item.pair) + "</td>" +
-          "<td class=\"mono small\">" + esc(item.rel) + "</td><td class=\"small\">" + esc(BACKUP_KINDS[item.kind] || item.kind) + "</td>" +
+          "<td class=\"mono small\">" + esc(item.rel) + (item.target ? " &rarr; " + esc(item.target) : "") + "</td><td class=\"small\">" + esc(BACKUP_KINDS[item.kind] || item.kind) + "</td>" +
           "<td class=\"nowrap small\">" + esc(item.modified || "") + "</td></tr>";
       }).join("");
       panel.hidden = !items.length;
@@ -2532,6 +2590,33 @@
     show(saved === "due" ? "due" : "phase");
   }
 
+  function initFoldPanels() {
+    document.querySelectorAll("section[data-fold]").forEach(function (section) {
+      var head = section.querySelector(".panel-head");
+      if (!head) { return; }
+      var storeKey = "hub.fold." + section.getAttribute("data-fold");
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "fold-toggle";
+      head.insertBefore(button, head.firstChild);
+      function set(open) {
+        section.classList.toggle("folded", !open);
+        button.textContent = open ? "\u25BE" : "\u25B8";
+        button.setAttribute("aria-expanded", open ? "true" : "false");
+        button.setAttribute("aria-label", open ? "Collapse section" : "Expand section");
+      }
+      var saved = null;
+      try { saved = window.localStorage.getItem(storeKey); } catch (error) { }
+      set(saved === null ? section.hasAttribute("data-fold-open") : saved === "1");
+      head.addEventListener("click", function (event) {
+        if (event.target.closest("a, input, select") || (event.target.closest("button") && event.target.closest("button") !== button)) { return; }
+        var open = section.classList.contains("folded");
+        try { window.localStorage.setItem(storeKey, open ? "1" : "0"); } catch (error) { }
+        set(open);
+      });
+    });
+  }
+
   function applyZoom(value) {
     var main = document.querySelector(".content");
     if (main) { main.style.zoom = String(value / 100); }
@@ -2722,6 +2807,7 @@
   initNoteEditor();
   initLiveEditor();
   initTaskView();
+  initFoldPanels();
   initZoom();
   initAutoReload();
   initSettings();

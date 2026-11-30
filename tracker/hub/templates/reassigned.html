@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ entry.name }} - Project Hub{% endblock %}
+{% block page_title %}{{ entry.name }}{% endblock %}
+{% block content %}
+
+<section class="panel">
+  <div class="panel-head"><h2>Reassigned to {{ entry.to }}</h2><span class="small muted">read-only</span></div>
+  <p class="small muted">This is {{ entry.to }}'s live project note. Only {{ entry.to }} can change it. <a href="{{ url_for('projects_page') }}">Back to Projects</a></p>
+  <p class="small mono">{{ entry.note or entry.folder }}</p>
+  <div class="row stage-bulk">
+    <button type="button" class="btn small" data-action="project-open-folder" data-where="reassigned" data-name="{{ key }}" data-what="folder">Open folder</button>
+    {% if entry.old_copy %}<button type="button" class="btn small" data-action="project-open-folder" data-where="reassigned" data-name="{{ key }}" data-what="old">Open old copy</button>{% endif %}
+  </div>
+  {% if error %}
+  <p class="small">Cannot read the note: {{ error }}</p>
+  {% else %}
+  <pre class="note-readonly">{{ text }}</pre>
+  {% endif %}
+</section>
+
+{% endblock %}

@@ -247,9 +247,12 @@ def collect_trigger_dates(
     created: list[dict] | None = None,
     archive_numbers: set[str] | None = None,
     related: dict | None = None,
+    given_away: set[str] | None = None,
 ) -> tuple[dict, list[dict], dict, dict]:
     """created: a list to collect automatically created projects in; None = assignments wait in the hub.
     archive_numbers: numbers of old _Archive folders; their assignments always wait in the hub.
+    given_away: numbers of projects reassigned to someone else; emails for them that match none of my folders
+    are ignored (never unmatched, pending or created).
     related: a dict to collect every email matched to a project in ({key: [Email]}), replies and
     emails without a trigger included; used only to look for links."""
     triggers: dict[str, dict[str, date]] = {}
@@ -276,6 +279,8 @@ def collect_trigger_dates(
         trigger = forced or (None if reply else rules_mod.classify(email.subject, rules))
 
         if project is None:
+            if given_away and (keys["so"] | keys["qte"] | keys["project_no"]) & given_away:
+                continue
             if trigger and trigger.get("id") == "assignment" and matcher.addressed_to_me(email.to, cfg.get("me")) is False:
                 continue
             if trigger and trigger.get("id") == "assignment":
@@ -567,6 +572,11 @@ def add_team_fields(cfg: dict, snapshot: dict, schedule_matches: dict) -> None:
                 "start": str(sp.get("start") or ""),
                 "finish": str(sp.get("finish") or ""),
                 "people": [str(p.get("name") or "") for p in sp.get("people") or [] if p.get("name")],
+                "phases": [
+                    dict(phase, people=[str(p.get("name") or "") for p in raw.get("people") or [] if p.get("name")])
+                    for phase, raw in zip(ms_project.schedule_rows(sp), sp.get("rows") or [])
+                    if phase["start"] or phase["finish"]
+                ],
             }
         row["owner_flags"] = team.owner_flags(cfg, row, sp.get("people") or [], row.get("schedule_mine"))
 
@@ -1275,6 +1285,18 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
     stored_state = state_mod.load(state_path)
     snapshot_path = Path(cfg.get("snapshot_path") or (ROOT / "output" / "snapshot.json"))
     archived = dict(stored_state.get("archived_projects") or {})
+    reassigned = dict(stored_state.get("reassigned_projects") or {})
+    if not args.dry_run and team.conf(cfg).get("publish"):
+        try:
+            moved = team.finish_outgoing(cfg, reassigned)
+        except Exception as exc:
+            moved = ["check skipped: %s" % (str(exc) or exc.__class__.__name__)]
+        for line in moved:
+            out("reassigned: %s" % line)
+        if reassigned != (stored_state.get("reassigned_projects") or {}):
+            stored_state["reassigned_projects"] = reassigned
+            state_mod.save(state_path, stored_state)
+    given_away = team.reassigned_numbers(reassigned)
     previous = previous_projects(snapshot_path)
     projects, frozen = scan_projects(cfg, archived, previous)
     created_notes = ensure_notes(projects, args.dry_run)
@@ -1299,6 +1321,7 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
     triggers, unmatched, pending, matched = collect_trigger_dates(
         cfg, rules, projects, index, emails, stored_state, args.dry_run, created=created,
         archive_numbers=old_archive_numbers(cfg) if created is not None else None, related=related,
+        given_away=given_away,
     )
     if created:
         out("projects created automatically: %d" % len(created))
@@ -1516,6 +1539,9 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
         out("dry run: no files were written")
     else:
         generated = datetime.now().astimezone().isoformat(timespec="seconds")
+        for message_id, entry in list(pending.items()):
+            if given_away and entry.get("status", "new") == "new" and entry_numbers(entry) & given_away:
+                pending.pop(message_id)
         state_data = dict(stored_state)
         state_data.update(
             {

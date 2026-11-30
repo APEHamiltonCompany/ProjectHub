@@ -298,6 +298,9 @@ class ProjectsAdminTests(unittest.TestCase):
         self.assertIn("Archived on", project)
         listing = self.client.get("/projects", headers=HOST).get_data(as_text=True)
         self.assertIn('data-action="project-unarchive" data-key="0207000"', listing)
+        self.assertNotIn('class="stage-pick" data-key="0207000"', listing)
+        self.assertIn('data-fold="pending" data-fold-open', listing)
+        self.assertIn('data-fold="archived"', listing)
 
         reactivated = self.post("/api/projects/unarchive", {"key": "0207000"})
         self.assertEqual(reactivated.status_code, 200)

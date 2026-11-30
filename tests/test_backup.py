@@ -257,6 +257,62 @@ class ImportTests(Base):
         self.assertEqual(self.note.read_text(encoding="utf-8"), "v1")
 
 
+class ImportRuleTests(Base):
+    def test_backup_only_file_created_before_last_backup_is_not_ticked(self):
+        dst = {"old.md": (1, 100.0), "new.md": (1, 300.0)}
+        born = {"old.md": 150.0, "new.md": 250.0}
+        items = backup.plan_import({}, dst, {}, {}, since=200.0, created=born.get)
+        self.assertEqual({i["rel"]: (i["kind"], i["checked"]) for i in items}, {"old.md": ("older", False), "new.md": ("new", True)})
+
+    def test_preview_uses_import_since_from_status(self):
+        write(self.src / "keep.md", "k", OLD)
+        self.export()
+        write(self.dst / "A" / "made.md", "x")
+        backup.update_status({"import_since": (datetime.now() + timedelta(hours=1)).astimezone().isoformat()}, self.data)
+        self.assertEqual(self.preview()["A/made.md"]["kind"], "older")
+        backup.update_status({"import_since": (datetime.now() - timedelta(hours=1)).astimezone().isoformat()}, self.data)
+        self.assertEqual(self.preview()["A/made.md"]["kind"], "new")
+
+    def test_backup_folder_matched_to_r_project_by_number(self):
+        write(self.src / "Exact Science" / "SO-294012" / "SO-294012.md", "live", OLD + 500)
+        plan = write(self.src / "Exact Science" / "SO-294012" / "Plan.xlsx", "plan", OLD)
+        self.export()
+        write(self.dst / "Exact" / "SO-294012" / "SO-294012.md", "stale", OLD)
+        copy = write(self.dst / "Exact" / "SO-294012" / "Plan copy.xlsx", "plan", OLD)
+        os.utime(copy, (plan.stat().st_mtime, plan.stat().st_mtime))
+        write(self.dst / "Exact" / "SO-294012" / "offline notes.txt", "new work")
+        result = backup.preview_import(self.cfg, self.data)
+        items = {i["rel"]: i for i in result["items"]}
+        self.assertEqual(list(items), ["Exact/SO-294012/offline notes.txt"])
+        self.assertEqual(items["Exact/SO-294012/offline notes.txt"]["target"], "Exact Science/SO-294012/offline notes.txt")
+        self.assertEqual(result["skipped"], [{"folder": "Exact/SO-294012", "matched": "Exact Science/SO-294012", "files": 2}])
+        self.apply(["Exact/SO-294012/offline notes.txt"])
+        self.assertEqual((self.src / "Exact Science" / "SO-294012" / "offline notes.txt").read_text(encoding="utf-8"), "new work")
+        self.assertFalse((self.src / "Exact").exists())
+
+    def test_record_shared_between_drive_letter_and_network_path(self):
+        unc = lambda text: str(text).replace("Q:", "\\\\srv\\share")
+        mapped = {"name": "vault", "source": "Q:/My Projects", "backup": str(self.dst)}
+        network = {"name": "vault", "source": "\\\\srv\\share\\My Projects", "backup": str(self.dst)}
+        with mock.patch.object(backup, "network_path", side_effect=unc):
+            backup.save_record(network, {"a.md": [1, 1.0]}, self.data)
+            self.assertEqual(backup.load_record(mapped, self.data), {"a.md": [1, 1.0]})
+
+    def test_legacy_record_merged_then_retired(self):
+        mapped = {"name": "vault", "source": "Q:/My Projects", "backup": str(self.dst)}
+        with mock.patch.object(backup, "network_path", side_effect=lambda text: text):
+            backup.save_record(mapped, {"old.md": [1, 1.0], "both.md": [1, 1.0]}, self.data)
+        legacy = backup._record_file("vault", mapped["source"], mapped["backup"], self.data)
+        os.utime(legacy, (OLD, OLD))
+        with mock.patch.object(backup, "network_path", side_effect=lambda text: str(text).replace("Q:", "\\\\srv\\share")):
+            main = backup._record_path(mapped, self.data)
+            backup._write_json(main, {"files": {"both.md": [2, 2.0]}})
+            self.assertEqual(backup.load_record(mapped, self.data), {"old.md": [1, 1.0], "both.md": [2, 2.0]})
+            backup.save_record(mapped, backup.load_record(mapped, self.data), self.data)
+        self.assertFalse(legacy.exists())
+        self.assertTrue(legacy.with_name(legacy.name + ".migrated").is_file())
+
+
 class ScheduleTests(unittest.TestCase):
     cfg = {"vault": "R:/v", "backup_vault": {"path": "E:/v", "daily_time": "14:00"}}
 

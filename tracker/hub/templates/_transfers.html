@@ -15,16 +15,35 @@
           <td class="nowrap small">{{ (r.created or "")[:16]|replace("T", " ") }}</td>
           <td class="nowrap">
             <button type="button" class="btn small primary" data-action="transfer-import" data-id="{{ r.id }}"{% if not team.ok %} disabled title="{{ team.why }}"{% endif %}>Import folder</button>
-            <button type="button" class="btn small" data-action="transfer-ack" data-side="incoming" data-id="{{ r.id }}">Not mine</button>
+            <button type="button" class="btn small" data-action="transfer-merge-open" data-id="{{ r.id }}"{% if not team.ok %} disabled title="{{ team.why }}"{% endif %} title="Copy the files into a project folder you already have">Merge&hellip;</button>
+            <button type="button" class="btn small" data-action="transfer-ack" data-side="incoming" data-id="{{ r.id }}" title="Decline: the project stays with {{ r.from }}">Not mine</button>
+          </td>
+        </tr>
+        <tr class="transfer-merge" id="merge-{{ r.id }}" hidden>
+          <td colspan="4">
+            <p class="small muted">Pick the folder you already have. Every file from {{ r.from }}'s folder is copied in; a name that already exists gets " (2)" like Windows "keep both", identical files are skipped, nothing is overwritten. Their project note goes to "Previous owner notes".</p>
+            <input type="search" class="merge-filter" data-id="{{ r.id }}" placeholder="Filter folders">
+            <select class="merge-pick" size="8"></select>
+            <div class="row-actions">
+              <button type="button" class="btn small primary" data-action="transfer-merge" data-id="{{ r.id }}">Merge into selected folder</button>
+              <button type="button" class="btn small ghost" data-action="transfer-merge-close" data-id="{{ r.id }}">Close</button>
+            </div>
           </td>
         </tr>
       {% endfor %}
       {% for r in outgoing %}
         <tr>
           <td>{{ r.customer }} {{ (r.so + r.qte)|join(", ") }}</td>
-          <td class="small">Transferred to {{ r.to }} (by {{ r.by }}) &middot; {{ "imported" if r.state == "imported" else "not imported yet" }}<br><span class="muted">Your folder stays; archive it yourself when the project is complete.</span></td>
+          {% if r.state == "declined" %}
+          <td class="small">{{ r.to }} declined the transfer (asked by {{ r.by }})<br><span class="muted">The project stays yours.</span></td>
+          {% else %}
+          <td class="small">Transferred to {{ r.to }} (by {{ r.by }}) &middot; {{ ("merged" if r.merged else "imported") if r.state == "imported" else "not imported yet" }}<br><span class="muted">Your folder stays until {{ r.to }} imports it; then your hub checks their copy and moves yours to {{ "_Reassigned" }}.</span></td>
+          {% endif %}
           <td class="nowrap small">{{ (r.created or "")[:16]|replace("T", " ") }}</td>
-          <td class="nowrap"><button type="button" class="btn small" data-action="transfer-ack" data-side="outgoing" data-id="{{ r.id }}">OK</button></td>
+          <td class="nowrap">
+            {% if r.state == "pending" %}<button type="button" class="btn small" data-action="transfer-cancel" data-id="{{ r.id }}">Cancel transfer</button>{% endif %}
+            <button type="button" class="btn small" data-action="transfer-ack" data-side="outgoing" data-id="{{ r.id }}">OK</button>
+          </td>
         </tr>
       {% endfor %}
       </tbody>

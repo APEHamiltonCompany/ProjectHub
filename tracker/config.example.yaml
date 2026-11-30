@@ -147,12 +147,12 @@ ms_project:
 # Each hub publishes a short status of your active projects to <shared_dir>/<your name>/status.json (+ status.js)
 # after every refresh, and adds you to <shared_dir>/team.js on the first publish. Personal tasks are never published.
 # Nothing is published while R: is unreachable or the hub works from the backup vault.
-# Roles are set by hand in team.js: "role": "manager" or "principal" may reassign projects from the hub's Team page.
+# Everyone on the team.js roster sees the hub's Team page and may reassign or cancel transfers ("role" is a label only).
 # PMs open "<shared_dir>/Team Status.html" (read-only, no install).
 team:
   publish: true
   shared_dir: "R:/APE_AE/Project"
-  manager_mode: false   # show the Team page without a reassign role (view only)
+  manager_mode: false   # show the Team page without publishing (view only)
 
 # --- Backup vault (offline copy of the project folder) ----------------------------
 # The hub copies the vault (and any extra folders) here every day at daily_time; a backup missed while the PC

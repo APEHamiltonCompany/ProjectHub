@@ -915,6 +915,8 @@ def create_app(
         changes = {"last_attempt_at": started, "last_export": result}
         if result["pairs"]:
             changes["last_export_at"] = result["at"]
+            if not backup_status().get("offline_since"):
+                changes["import_since"] = result["at"]
         backup_mod.update_status(changes, backup_dir)
         backup_job.update(running=False, result=result, file="")
 
@@ -1750,6 +1752,10 @@ def create_app(
             unmatched.append(item)
         show_archived = ui_prefs()["show_archived"]
         cards = project_cards(today, state, show_archived)
+        team = team_info() if team_mod.conf(cfg).get("publish") or team_mod.conf(cfg).get("manager_mode") else None
+        waiting = {r.get("key"): r.get("to") for r in (team or {}).get("transfers", {}).get("outgoing", []) if r.get("state") == "pending"}
+        for card in cards:
+            card["reassigned_to"] = waiting.get(card["key"]) or ""
         buckets, done_week = focus_buckets(today, items)
         personal = [item for item in items if item["key"] == ""]
         auto_created = [entry for entry in state.get("auto_created") or [] if not entry.get("dismissed")][-20:]
@@ -1757,7 +1763,7 @@ def create_app(
             "dashboard.html",
             auto_created=list(reversed(auto_created)),
             auto_create=snap.get("auto_create") or {},
-            team=team_info() if team_mod.conf(cfg).get("publish") or team_mod.conf(cfg).get("manager_mode") else None,
+            team=team,
             owner_flags=visible_owner_flags(snap, state),
             pending=pending_rows,
             folders=folder_choices() if pending_rows else [],
@@ -1990,6 +1996,24 @@ def create_app(
             layout=current_layout(),
         )
 
+    def reassigned_projects() -> dict:
+        raw = state_mod.load(state_path).get("reassigned_projects") or {}
+        return {str(key): entry for key, entry in raw.items() if isinstance(entry, dict)}
+
+    @app.get("/reassigned/<key>")
+    def reassigned_page(key: str):
+        entry = reassigned_projects().get(key)
+        if entry is None:
+            abort(404)
+        text, error = "", ""
+        try:
+            if not entry.get("note"):
+                raise FileNotFoundError("no project note recorded")
+            text = notes.read_text(entry["note"])[0]
+        except (OSError, ValueError) as exc:
+            error = str(exc) or exc.__class__.__name__
+        return render_template("reassigned.html", entry=entry, key=key, text=text, error=error, layout=current_layout())
+
     @app.get("/projects")
     def projects_page():
         snap = snapshot()
@@ -2018,6 +2042,7 @@ def create_app(
                 }
             )
         archived = [row for row in rows if row["archived"]]
+        rows = [row for row in rows if not row["archived"]]
         old_archive = archived_names()
         deleted = []
         try:
@@ -2026,11 +2051,13 @@ def create_app(
                     deleted.append(entry.name)
         except OSError:
             pass
+        reassigned = [dict(entry, key=key) for key, entry in sorted(reassigned_projects().items(), key=lambda kv: str(kv[1].get("at") or ""), reverse=True)]
         return render_template(
             "projects.html",
             rows=rows,
             stage_filter=str(request.args.get("stage") or ""),
             archived=archived,
+            reassigned=reassigned,
             old_archive=old_archive,
             deleted=deleted,
             pending=pending_new(),
@@ -2874,6 +2901,16 @@ def create_app(
         payload = request.get_json(silent=True) or {}
         where = str(payload.get("where") or "")
         name = str(payload.get("name") or "")
+        if where == "reassigned":
+            entry = reassigned_projects().get(name) or {}
+            path = entry.get("old_copy") if payload.get("what") == "old" else entry.get("folder")
+            if not path or not notes.lp(path).is_dir():
+                return jsonify({"error": "folder missing: %s" % (path or name)}), 404
+            try:
+                os.startfile(str(path))
+            except OSError as exc:
+                return jsonify({"error": str(exc)}), 500
+            return jsonify({"opened": str(path)})
         if not (project_rel(name) if where == "archive" else direct_child(name)):
             return jsonify({"error": "bad folder name"}), 400
         if where == "archive":
@@ -3937,6 +3974,41 @@ def create_app(
         team_cache["data"] = None
         return jsonify({"ok": True})
 
+    @app.get("/api/team/transfer/merge-candidates")
+    def api_team_transfer_merge_candidates():
+        found = find_transfer(str(request.args.get("id") or ""), "incoming")
+        if found is None:
+            return jsonify({"error": "transfer not found (or R: is not reachable)"}), 404
+        return jsonify({"folders": team_mod.merge_candidates(cfg, found, snapshot().get("projects") or [])})
+
+    @app.post("/api/team/transfer/merge")
+    def api_team_transfer_merge():
+        payload = request.get_json(silent=True) or {}
+        found = find_transfer(str(payload.get("id") or ""), "incoming")
+        if found is None:
+            return jsonify({"error": "transfer not found (or R: is not reachable)"}), 404
+        try:
+            result = team_mod.merge_transfer(cfg, found, str(payload.get("folder") or ""))
+        except (PermissionError, FileNotFoundError, ValueError, OSError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        team_cache["data"] = None
+        start_run()
+        return jsonify(dict(result, ok=True))
+
+    @app.post("/api/team/transfer/cancel")
+    def api_team_transfer_cancel():
+        request_id = str((request.get_json(silent=True) or {}).get("id") or "")
+        info = team_info(fresh=True)
+        found = next((r for r in team_mod.list_requests(cfg, info["roster"]) if r.get("id") == request_id), None) if info["ok"] else None
+        if found is None:
+            return jsonify({"error": "transfer not found (or R: is not reachable)"}), 404
+        try:
+            team_mod.cancel_transfer(cfg, found, info["roster"])
+        except (PermissionError, ValueError, OSError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        team_cache["data"] = None
+        return jsonify({"ok": True})
+
     @app.post("/api/tracker-sync/preview")
     def api_tracker_sync_preview():
         sheet = ape_sheet.load(cfg, download=True)
@@ -4382,13 +4454,16 @@ def create_app(
     def api_backup_status():
         return jsonify({"job": dict(backup_job), "line": backup_line()})
 
+    def import_projects() -> list[dict]:
+        return backup_mod.snapshot_projects(snapshot(), backup_mod.online_vault(cfg))
+
     @app.post("/api/backup/import/preview")
     def api_backup_import_preview():
         if not backup_mod.enabled(cfg):
             return jsonify({"error": "Set backup_vault.path in the config first"}), 400
         if (cfg.get("offline") or {}).get("active"):
             return jsonify({"error": "R: isn't connected yet; import once it's back"}), 409
-        return jsonify(backup_mod.preview_import(dict(cfg), backup_dir))
+        return jsonify(backup_mod.preview_import(dict(cfg), backup_dir, import_projects()))
 
     @app.post("/api/backup/import/apply")
     def api_backup_import_apply():
@@ -4401,7 +4476,7 @@ def create_app(
         picks = [{"pair": str((item or {}).get("pair") or ""), "rel": str((item or {}).get("rel") or "")} for item in items]
         with mutex:
             with locking.file_lock(lock_file):
-                result = backup_mod.apply_import(dict(cfg), picks, backup_root(), backup_dir)
+                result = backup_mod.apply_import(dict(cfg), picks, backup_root(), backup_dir, projects=import_projects())
         backup_mod.update_status(
             {"last_import_at": datetime.now().astimezone().isoformat(timespec="seconds"), "last_import": result,
              "offline_since": "", "back_online_at": ""},

@@ -13,6 +13,7 @@
           {% if card.archived %}<span class="badge archived" title="Not read from R: while archived">Archived</span>{% endif %}
         </div>
         {% if card.archived and card.archived_new_emails %}<div class="card-row small"><span class="pill pill-due-soon">{{ card.archived_new_emails }} new email{{ '' if card.archived_new_emails == 1 else 's' }} since archiving</span></div>{% endif %}
+        {% if card.reassigned_to %}<div class="card-row small"><span class="pill pill-due-soon">Reassigned to {{ card.reassigned_to }}, waiting for import</span></div>{% endif %}
         {% if card.customer %}<div class="card-ident">{{ card.ident }}</div>{% endif %}
         <div class="card-row">
           <span class="chip">{{ card.stage or "Other" }}</span>

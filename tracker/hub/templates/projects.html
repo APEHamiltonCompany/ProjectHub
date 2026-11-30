@@ -4,7 +4,7 @@
 {% block page_title %}Projects{% endblock %}
 {% block content %}
 
-<section class="panel">
+<section class="panel" data-fold="manual-create">
   <div class="panel-head"><h2>Create project manually</h2></div>
   <p class="small muted">Creates the project folder, note and the template files (time estimate, parts request, and the test matrix / project document you pick). Add links (SharePoint, email, etc.) on the project page afterwards.</p>
   <form id="manual-project" autocomplete="off" data-layout="{{ folder_layout }}">
@@ -29,13 +29,13 @@
   </form>
 </section>
 
-<section class="panel">
+<section class="panel" data-fold="simulate">
   <div class="panel-head"><h2>Test the new-assignment workflow</h2></div>
   <p class="small muted">Adds a fake assignment to the dashboard banner so you can try Create, Link and Dismiss without waiting for an email. Creating it makes a real folder in the vault; delete it here afterwards.</p>
   <button type="button" class="btn" data-action="simulate-pending">Simulate new assignment</button>
 </section>
 
-<section class="panel">
+<section class="panel" data-fold="pending" data-fold-open>
   <div class="panel-head"><h2>Pending assignments</h2><span class="small muted">{{ pending|length }}</span></div>
   {% if pending %}
   <ul class="small">
@@ -48,7 +48,7 @@
 </section>
 
 {% if conflicts %}
-<section class="panel" id="number-conflicts">
+<section class="panel" id="number-conflicts" data-fold="conflicts">
   <div class="panel-head"><h2>Numbers used by more than one folder</h2><span class="small muted">{{ conflicts|length }}</span></div>
   <p class="small muted">Emails with one of these numbers all go to whichever folder is found first, and the others never get them. Usually one folder name has a typo: rename it in Explorer (or fix the number in its note) and click Refresh now.</p>
   <div class="table-wrap">
@@ -64,7 +64,7 @@
 </section>
 {% endif %}
 
-<section class="panel" id="email-import">
+<section class="panel" id="email-import" data-fold="email-import">
   <div class="panel-head"><h2>Import projects from email</h2></div>
   <p class="small muted">One-time setup help: reads older mail once and lists every assignment email addressed to you (To: line) that has no project folder yet. Projects whose emails show Completion are listed unticked. Ticked rows are created with their folder, note and template files; their dates and stage come from the old emails. Reading a year of mail can take several minutes.</p>
   <div class="row stage-bulk">
@@ -89,7 +89,7 @@
   </div>
 </section>
 
-<section class="panel" id="tracker-sync">
+<section class="panel" id="tracker-sync" data-fold="tracker-sync">
   <div class="panel-head"><h2>Sync to Project Tracker</h2></div>
   <p class="small muted">Reads the APE Project Tracking sheet (takes about a minute) and suggests a stage for each folder from its SO Status. Status 13, a Completed tab, or no longer on Active Projects means Completion; HOLD and On-Going are left alone. It also suggests SO numbers for QTE folders whose quote became an SO. Nothing changes until you click Apply.</p>
   <button type="button" class="btn" data-action="sync-preview">Sync to Project Tracker</button>
@@ -124,7 +124,7 @@
   </div>
 </section>
 
-<section class="panel">
+<section class="panel" data-fold="projects">
   <div class="panel-head"><h2>Projects</h2><span class="small muted">{{ rows|length }}</span></div>
   <div class="row stage-bulk">
     <label class="small">Show
@@ -158,14 +158,13 @@
           <td><a href="{{ url_for('project_page', key=row.key) }}">{{ row.name }}</a><div class="small muted">{{ row.project_no }}</div></td>
           <td>{{ row.customer }}</td>
           <td class="nowrap">{{ row.ident }}</td>
-          <td>{{ row.stage }}{% if row.stage_manual %} <span class="small muted" title="Set by hand">(manual)</span>{% endif %}{% if row.archived %} <span class="badge archived">Archived</span>{% endif %}</td>
+          <td>{{ row.stage }}{% if row.stage_manual %} <span class="small muted" title="Set by hand">(manual)</span>{% endif %}</td>
           <td class="nowrap">{{ row.open_count }}</td>
           <td class="nowrap">{{ row.last_email }}</td>
           <td class="small muted">{{ row.folder }}</td>
           <td class="nowrap">
             <button type="button" class="btn small" data-action="project-open-folder" data-key="{{ row.key }}" data-what="folder">Open folder</button>
-            {% if row.archived %}<button type="button" class="btn small" data-action="project-unarchive" data-key="{{ row.key }}">Reactivate</button>
-            {% else %}<button type="button" class="btn small" data-action="project-archive" data-key="{{ row.key }}" data-name="{{ row.name }}">Archive</button>{% endif %}
+            <button type="button" class="btn small" data-action="project-archive" data-key="{{ row.key }}" data-name="{{ row.name }}">Archive</button>
             <button type="button" class="btn small danger" data-action="project-delete" data-key="{{ row.key }}" data-name="{{ row.name }}">Delete</button>
           </td>
         </tr>
@@ -176,7 +175,7 @@
   {% if not rows %}<p class="small muted">No projects indexed yet.</p>{% endif %}
 </section>
 
-<section class="panel">
+<section class="panel" data-fold="archived">
   <div class="panel-head"><h2>Archived</h2><span class="small muted">{{ archived|length }}</span></div>
   <p class="small muted">Archived folders stay where they are. The hub does not read them from R: and hides them from the boards (use Show archived on the board). Their SO/QTE numbers still match emails.</p>
   {% if archived %}
@@ -201,8 +200,37 @@
   {% endif %}
 </section>
 
+<section class="panel" data-fold="reassigned">
+  <div class="panel-head"><h2>Reassigned</h2><span class="small muted">{{ reassigned|length }}</span></div>
+  <p class="small muted">Projects a manager moved to someone else. Once they imported it, your hub checked their copy and moved your folder to <span class="mono">_Reassigned</span>, which is not scanned. Emails with these numbers are ignored here.</p>
+  {% if reassigned %}
+  <div class="table-wrap">
+    <table class="projects-table">
+      <thead><tr><th>Project</th><th>Customer</th><th>Now with</th><th>Moved</th><th></th></tr></thead>
+      <tbody>
+      {% for row in reassigned %}
+        <tr>
+          <td>{{ row.name }}<div class="small muted">{{ (row.numbers or [])|join(", ") }}</div></td>
+          <td>{{ row.customer }}</td>
+          <td>{{ row.to }}</td>
+          <td class="nowrap">{{ (row.at or "")[:10] }}</td>
+          <td class="nowrap">
+            <a class="btn small" href="{{ url_for('reassigned_page', key=row.key) }}">Open project page</a>
+            <button type="button" class="btn small" data-action="project-open-folder" data-where="reassigned" data-name="{{ row.key }}" data-what="folder">Open folder</button>
+            {% if row.old_copy %}<button type="button" class="btn small" data-action="project-open-folder" data-where="reassigned" data-name="{{ row.key }}" data-what="old">Open old copy</button>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="small muted">Nothing reassigned.</p>
+  {% endif %}
+</section>
+
 {% if old_archive %}
-<section class="panel">
+<section class="panel" data-fold="old-archive">
   <div class="panel-head"><h2>Old _Archive folders</h2><span class="small muted">{{ old_archive|length }}</span></div>
   <p class="small muted">Folders moved to _Archive by an older version. Restore moves them back into the vault.</p>
   <div class="table-wrap">
@@ -224,7 +252,7 @@
 </section>
 {% endif %}
 
-<section class="panel">
+<section class="panel" data-fold="deleted">
   <div class="panel-head"><h2>Deleted</h2><span class="small muted">{{ deleted|length }}</span></div>
   <p class="small muted">Deleted projects are moved to <span class="mono">{{ backup_root }}\deleted_projects</span>, never erased.</p>
   {% if deleted %}

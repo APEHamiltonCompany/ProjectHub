@@ -20,7 +20,7 @@ import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import notes
+from . import matcher, notes
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data" / "backup"
@@ -168,35 +168,91 @@ def same(a, b) -> bool:
     return bool(a and b) and int(a[0]) == int(b[0]) and abs(float(a[1]) - float(b[1])) <= MTIME_SLACK
 
 
+def network_path(text: str) -> str:
+    """'R:/x' -> '\\\\server\\share\\x' for a mapped network drive (connected or remembered); else text unchanged."""
+    text = str(text or "")
+    if os.name != "nt" or len(text) < 2 or text[1] != ":" or not text[0].isalpha():
+        return text
+    remote = ""
+    try:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(1024)
+        if ctypes.windll.mpr.WNetGetConnectionW(text[:2], buffer, ctypes.byref(size)) == 0:
+            remote = buffer.value
+    except (OSError, AttributeError, ValueError):
+        remote = ""
+    if not remote:
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Network\\" + text[0].upper()) as key:
+                remote = str(winreg.QueryValueEx(key, "RemotePath")[0] or "")
+        except OSError:
+            remote = ""
+    remote = remote.strip().rstrip("\\/")
+    if not remote:
+        return text
+    rest = text[2:].replace("/", "\\").lstrip("\\")
+    return remote + ("\\" + rest if rest else "")
+
+
+def _record_file(name: str, source: str, backup: str, data_dir: Path) -> Path:
+    digest = hashlib.sha1(("%s|%s" % (_norm(source), _norm(backup))).encode("utf-8")).hexdigest()[:12]
+    return data_dir / ("record_%s_%s.json" % (name.replace(" ", "_")[:30], digest))
+
+
+def _record_paths(pair: dict, data_dir: Path) -> list[Path]:
+    """The record file, keyed by the network form of the paths (so R:/x and \\\\server\\share\\x share one record),
+    followed by the older file keyed by the path as written, when that differs."""
+    main = _record_file(pair["name"], network_path(pair["source"]), network_path(pair["backup"]), data_dir)
+    legacy = _record_file(pair["name"], pair["source"], pair["backup"], data_dir)
+    return [main] if legacy == main else [main, legacy]
+
+
 def _record_path(pair: dict, data_dir: Path) -> Path:
-    digest = hashlib.sha1(("%s|%s" % (_norm(pair["source"]), _norm(pair["backup"]))).encode("utf-8")).hexdigest()[:12]
-    return data_dir / ("record_%s_%s.json" % (pair["name"].replace(" ", "_")[:30], digest))
+    return _record_paths(pair, data_dir)[0]
+
+
+def _read_record(pair: dict, data_dir: Path) -> dict:
+    """{files, old_copy} merged from every record file of the pair, newest file last (its entries win)."""
+    found = []
+    for path in _record_paths(pair, data_dir):
+        try:
+            found.append((path.stat().st_mtime, json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            continue
+    out: dict = {"files": {}, "old_copy": {}}
+    for _mtime, data in sorted(found, key=lambda item: item[0]):
+        if not isinstance(data, dict):
+            continue
+        for key in ("files", "old_copy"):
+            if isinstance(data.get(key), dict):
+                out[key].update(data[key])
+    return out
 
 
 def load_record(pair: dict, data_dir: Path = DATA_DIR) -> dict[str, list]:
-    try:
-        data = json.loads(_record_path(pair, data_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    files = data.get("files") if isinstance(data, dict) else None
-    return files if isinstance(files, dict) else {}
+    return _read_record(pair, data_dir)["files"]
 
 
 def load_old_copy(pair: dict, data_dir: Path = DATA_DIR) -> dict[str, list]:
     """Files that were only in the backup before the first export (an older manual copy): never ticked on import."""
-    try:
-        data = json.loads(_record_path(pair, data_dir).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    files = data.get("old_copy") if isinstance(data, dict) else None
-    return files if isinstance(files, dict) else {}
+    return _read_record(pair, data_dir)["old_copy"]
 
 
 def save_record(pair: dict, files: dict, data_dir: Path = DATA_DIR, old_copy: dict | None = None) -> None:
     data = {"source": pair["source"], "backup": pair["backup"], "files": files}
     if old_copy:
         data["old_copy"] = old_copy
-    _write_json(_record_path(pair, data_dir), data)
+    paths = _record_paths(pair, data_dir)
+    _write_json(paths[0], data)
+    for path in paths[1:]:
+        try:
+            os.replace(path, path.with_name(path.name + ".migrated"))
+        except OSError:
+            pass
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -386,9 +442,12 @@ def export_all(cfg: dict, data_dir: Path = DATA_DIR, progress=None) -> dict:
 # ---------------------------------------------------------------- import
 
 
-def plan_import(src: dict, dst: dict, record: dict, old_copy: dict | None = None) -> list[dict]:
-    """Items an import can apply: kind new / old / changed / conflict / newer / deleted. checked = ticked by default.
-    old = only in the backup since before the first export (an older copy), so not ticked."""
+def plan_import(src: dict, dst: dict, record: dict, old_copy: dict | None = None, since: float | None = None,
+                created=None) -> list[dict]:
+    """Items an import can apply: kind new / old / older / changed / conflict / newer / deleted. checked = ticked by
+    default. old = only in the backup since before the first export (an older copy), so not ticked. older = only in
+    the backup but created there before the last backup (since), so most likely deleted on R:; not ticked.
+    created(rel) gives a backup file's creation time."""
     out = []
     old_copy = old_copy or {}
     for rel in sorted(set(src) | set(dst)):
@@ -398,8 +457,11 @@ def plan_import(src: dict, dst: dict, record: dict, old_copy: dict | None = None
         if d and not s:
             if b and same(b, d):
                 continue
+            born = created(rel) if since is not None and created is not None else None
             if rel in old_copy and same(old_copy[rel], d):
                 out.append({"rel": rel, "kind": "old", "checked": False, "size": d[0], "mtime": d[1]})
+            elif born is not None and born <= since:
+                out.append({"rel": rel, "kind": "older", "checked": False, "size": d[0], "mtime": d[1]})
             else:
                 out.append({"rel": rel, "kind": "new", "checked": True, "size": d[0], "mtime": d[1]})
         elif s and not d:
@@ -416,8 +478,141 @@ def plan_import(src: dict, dst: dict, record: dict, old_copy: dict | None = None
     return out
 
 
-def preview_import(cfg: dict, data_dir: Path = DATA_DIR) -> dict:
-    out, errors = [], []
+def created_times(root: str | Path):
+    base = Path(root)
+
+    def created(rel: str) -> float | None:
+        try:
+            info = os.stat(notes.lp(base / rel))
+        except OSError:
+            return None
+        return float(getattr(info, "st_birthtime", None) or info.st_ctime)
+
+    return created
+
+
+def import_since(data_dir: Path = DATA_DIR) -> float | None:
+    """When the last backup before the current offline session finished (import_since, else last_export_at)."""
+    status = load_status(data_dir)
+    try:
+        return datetime.fromisoformat(status.get("import_since") or status.get("last_export_at") or "").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def relative_under(root: str | Path, path: str | Path) -> str:
+    """path relative to root with '/' (either may use a mapped drive or its network form); '' when outside root."""
+    base = os.path.normpath(network_path(str(root)).replace("/", os.sep)).rstrip("\\/")
+    full = os.path.normpath(network_path(str(path)).replace("/", os.sep))
+    if os.path.normcase(full).startswith(os.path.normcase(base) + os.sep):
+        return full[len(base) + 1:].replace(os.sep, "/")
+    return ""
+
+
+def snapshot_projects(snapshot: dict, vault: str | Path) -> list[dict]:
+    """[{rel, numbers}] of the snapshot's projects under vault, for match_projects."""
+    out = []
+    for row in (snapshot or {}).get("projects") or []:
+        numbers = set(row.get("so") or []) | set(row.get("qte") or []) | ({row["project_no"]} if row.get("project_no") else set())
+        rel = relative_under(vault, row.get("folder") or "")
+        if rel and numbers:
+            out.append({"rel": rel, "numbers": numbers})
+    return out
+
+
+def _numbers(text: str) -> set[str]:
+    keys = matcher.extract_keys(text)
+    return keys["so"] | keys["qte"] | keys["project_no"]
+
+
+def _folders(rels) -> set[str]:
+    out = set()
+    for rel in rels:
+        parts = rel.split("/")[:-1]
+        for index in range(1, len(parts) + 1):
+            out.add("/".join(parts[:index]))
+    return out
+
+
+def _missing_project(rel: str, on_r: set[str]) -> str:
+    """The first folder above rel that R: doesn't have and whose name carries an SO/QTE/020 number; else ''."""
+    parts = rel.split("/")[:-1]
+    for index in range(1, len(parts) + 1):
+        folder = "/".join(parts[:index])
+        if folder not in on_r and _numbers(parts[index - 1]):
+            return folder
+    return ""
+
+
+def _folder_numbers(backup_root: Path, folder: str) -> set[str]:
+    numbers = _numbers(folder)
+    try:
+        project = matcher.project_from_folder(backup_root / folder)
+        numbers |= set(project.so) | set(project.qte) | ({project.project_no} if project.project_no else set())
+    except (OSError, ValueError):
+        pass
+    return numbers
+
+
+def match_projects(items: list[dict], src: dict, dst: dict, backup_root: str | Path,
+                   projects: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+    """Backup-only files in a folder that R: doesn't have, when that folder's SO/QTE/020 numbers belong to a project
+    folder on R:, are compared with that folder instead of recreating the old one: files already there (same name,
+    or same size and date) or older are dropped; newer ones are offered into the R: folder (item["target"]).
+    projects: [{rel, numbers}] of the projects on R: (default: numbers in the folder names).
+    Returns (items, skipped [{folder, matched, files}])."""
+    on_r = _folders(src)
+    if projects is None:
+        projects = [{"rel": rel, "numbers": _numbers(rel.rsplit("/", 1)[-1])} for rel in sorted(on_r)]
+    projects = [p for p in projects if p.get("rel") and p.get("numbers")]
+    keep, groups = [], {}
+    for item in items:
+        folder = _missing_project(item["rel"], on_r) if item["kind"] in ("new", "older") else ""
+        if folder:
+            groups.setdefault(folder, []).append(item)
+        else:
+            keep.append(item)
+    skipped = []
+    for folder, group in sorted(groups.items()):
+        numbers = _folder_numbers(Path(backup_root), folder)
+        scored = [(len(numbers & set(p["numbers"])), p["rel"]) for p in projects if p["rel"] != folder]
+        best = max(scored, default=(0, ""))
+        if not best[0]:
+            keep.extend(group)
+            continue
+        target_root = best[1]
+        in_target = [value for rel, value in src.items() if rel.startswith(target_root + "/")]
+        dropped = 0
+        for item in group:
+            d = dst[item["rel"]]
+            target = target_root + "/" + item["rel"][len(folder) + 1:]
+            s = src.get(target)
+            if s is not None:
+                if d[1] > s[1] + MTIME_SLACK:
+                    keep.append(dict(item, kind="newer", checked=False, target=target))
+                else:
+                    dropped += 1
+            elif item["kind"] == "new" and not any(same(value, d) for value in in_target):
+                keep.append(dict(item, target=target))
+            else:
+                dropped += 1
+        if dropped:
+            skipped.append({"folder": folder, "matched": target_root, "files": dropped})
+    keep.sort(key=lambda item: item["rel"])
+    return keep, skipped
+
+
+def _plan_pair(pair: dict, src: dict, dst: dict, data_dir: Path, since: float | None,
+               projects: list[dict] | None) -> tuple[list[dict], list[dict]]:
+    items = plan_import(src, dst, load_record(pair, data_dir), load_old_copy(pair, data_dir), since, created_times(pair["backup"]))
+    if pair["name"] != "vault":
+        return items, []
+    return match_projects(items, src, dst, pair["backup"], projects)
+
+
+def preview_import(cfg: dict, data_dir: Path = DATA_DIR, projects: list[dict] | None = None) -> dict:
+    out, errors, skipped = [], [], []
+    since = import_since(data_dir)
     for pair in pairs(cfg):
         if not reachable(pair["source"]):
             errors.append("%s: %s is not reachable" % (pair["name"], pair["source"]))
@@ -425,17 +620,20 @@ def preview_import(cfg: dict, data_dir: Path = DATA_DIR) -> dict:
         if not reachable(pair["backup"]):
             errors.append("%s: backup %s is not reachable" % (pair["name"], pair["backup"]))
             continue
-        items = plan_import(scan(pair["source"]), scan(pair["backup"]), load_record(pair, data_dir), load_old_copy(pair, data_dir))
+        items, dropped = _plan_pair(pair, scan(pair["source"]), scan(pair["backup"]), data_dir, since, projects)
         for item in items:
             item["pair"] = pair["name"]
             item["modified"] = datetime.fromtimestamp(item.pop("mtime")).strftime("%Y-%m-%d %H:%M")
         out.extend(items)
-    return {"items": out, "errors": errors}
+        skipped.extend(dropped)
+    return {"items": out, "errors": errors, "skipped": skipped}
 
 
-def apply_import(cfg: dict, picks: list[dict], backup_root: Path, data_dir: Path = DATA_DIR, today: date | None = None) -> dict:
+def apply_import(cfg: dict, picks: list[dict], backup_root: Path, data_dir: Path = DATA_DIR, today: date | None = None,
+                 projects: list[dict] | None = None) -> dict:
     """picks: [{pair, rel}] from preview_import. Re-plans each pair so stale picks can't do the wrong thing."""
     day = today or date.today()
+    since = import_since(data_dir)
     store = Path(backup_root) / (datetime.now().strftime("%Y%m%d-%H%M%S") + "_import")
     wanted: dict[str, set[str]] = {}
     for pick in picks:
@@ -453,14 +651,15 @@ def apply_import(cfg: dict, picks: list[dict], backup_root: Path, data_dir: Path
         src, dst = scan(source), scan(backup)
         record = load_record(pair, data_dir)
         old_copy = load_old_copy(pair, data_dir)
-        for item in plan_import(src, dst, record, old_copy):
+        for item in _plan_pair(pair, src, dst, data_dir, since, projects)[0]:
             rel = item["rel"]
             if rel not in rels:
                 continue
+            dest = item.get("target") or rel
             try:
-                if item["kind"] in ("new", "old", "changed", "newer"):
-                    _keep_old(source, rel, store)
-                    copy_file(backup / rel, source / rel)
+                if item["kind"] in ("new", "old", "older", "changed", "newer"):
+                    _keep_old(source, dest, store)
+                    copy_file(backup / rel, source / dest)
                     record[rel] = list(dst[rel])
                 elif item["kind"] == "conflict":
                     target = offline_name(rel, day)
@@ -476,7 +675,7 @@ def apply_import(cfg: dict, picks: list[dict], backup_root: Path, data_dir: Path
             except OSError as exc:
                 failed.append("%s (%s)" % (rel, exc.strerror or exc))
                 continue
-            done.append("%s: %s" % (item["kind"], rel))
+            done.append("%s: %s%s" % (item["kind"], rel, " -> " + dest if dest != rel else ""))
         save_record(pair, record, data_dir, {rel: v for rel, v in old_copy.items() if rel not in record})
     return {"applied": done, "failed": failed, "kept": str(store) if notes.lp(store).exists() else ""}
 
