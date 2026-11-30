@@ -1603,8 +1603,36 @@
       }
     }).catch(function (error) {
       busy(button, false);
+      if (error && error.data && error.data.choose) { return askFileChoice(button, error.data.choose); }
       fail(error);
     });
+  }
+
+  function askFileChoice(button, group) {
+    var old = button.parentNode.querySelector(".launch-choice");
+    if (old) { old.remove(); }
+    var select = document.createElement("select");
+    select.className = "launch-choice";
+    var options = [{ id: "", label: "Choose " + group.label.toLowerCase() + "\u2026" }].concat(group.options);
+    if (group.none_allowed) { options.push({ id: "none", label: "None" }); }
+    options.forEach(function (option) {
+      var el = document.createElement("option");
+      el.value = option.id;
+      el.textContent = option.label;
+      select.appendChild(el);
+    });
+    select.addEventListener("change", function () {
+      if (!select.value) { return; }
+      select.disabled = true;
+      post("/api/projects/files/choose", { key: button.getAttribute("data-key"), group: group.id, option: select.value })
+        .then(function () {
+          select.remove();
+          if (select.value !== "none") { launchTask(button); } else { toast("Set to None"); }
+        }).catch(function (error) { select.disabled = false; fail(error); });
+    });
+    button.insertAdjacentElement("afterend", select);
+    select.focus();
+    toast("Choose a " + group.label.toLowerCase() + " to open");
   }
 
   function setLaunch(button) {

@@ -739,7 +739,9 @@ def create_app(
         if item is None and group is not None:
             choice = project_files.read_choices(cfg, project_frontmatter(project)).get(group["id"])
             if not choice:
-                raise ValueError("Choose a %s on the project page first" % group["label"].lower())
+                error = ValueError("Choose a %s first" % group["label"].lower())
+                error.group = next((g for g in project_files.groups_for_ui(cfg) if g["id"] == group["id"]), None)
+                raise error
             if choice == project_files.NONE:
                 raise ValueError("No %s for this project (set to None)" % group["label"].lower())
             item = project_files.item_by_id(cfg, choice)
@@ -3442,7 +3444,10 @@ def create_app(
             except (LookupError, FileNotFoundError) as exc:
                 return jsonify({"error": str(exc)}), 404
             except ValueError as exc:
-                return jsonify({"error": str(exc)}), 400
+                body = {"error": str(exc)}
+                if getattr(exc, "group", None):
+                    body["choose"] = exc.group
+                return jsonify(body), 400
             except OSError as exc:
                 return jsonify({"error": str(exc)}), 500
             return jsonify(result)

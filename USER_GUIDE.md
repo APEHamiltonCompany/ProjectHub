@@ -89,6 +89,7 @@ To run the hub in a visible window instead (for troubleshooting), double-click `
 The hub is not a Windows service. It is the scheduled task **ProjectHub**, which runs `.venv\Scripts\pythonw.exe -m tracker.hub` at logon. Because `pythonw` has no window, Task Manager shows it only as a `pythonw.exe` process on the **Details** tab.
 
 Restart it in any of these ways:
+0. **Double-click `restart_hub.cmd`** in the repo folder. It stops every hub copy, starts the task again, waits for the hub to answer and opens it in your browser.
 1. **Task Scheduler:** Start menu > *Task Scheduler* > *Task Scheduler Library*. Right-click **ProjectHub**, choose **End**, then right-click it again and choose **Run**.
 2. **PowerShell:**
    ```powershell
