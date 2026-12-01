@@ -15,6 +15,7 @@ EMPTY = {
     "last_run": "",
     "tick_log": [],
     "user_links": {},
+    "user_links_migrated": {},
     "ui": {},
 }
 
@@ -40,6 +41,7 @@ def load(path: str | Path) -> dict:
     data.setdefault("last_run", "")
     data.setdefault("tick_log", [])
     data.setdefault("user_links", {})
+    data.setdefault("user_links_migrated", {})
     data.setdefault("ui", {})
     return data
 

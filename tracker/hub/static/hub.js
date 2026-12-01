@@ -808,6 +808,7 @@
     if (event.target.classList && event.target.classList.contains("stage-pick")) { countStagePicks(); return; }
     if (event.target.id === "import-select-all") { importSelectAll(event.target.checked); return; }
     if (event.target.classList && event.target.classList.contains("import-pick")) { importCount(); return; }
+    if (event.target.classList && event.target.classList.contains("link-type")) { toggleLinkTitle(event.target); return; }
     var cell = event.target.closest(".ts-cell");
     if (!cell) { return; }
     var value = cell.value.trim();
@@ -1664,13 +1665,40 @@
 
   function addLink(button) {
     var key = button.getAttribute("data-key");
+    var type = button.getAttribute("data-link-type");
+    var body = { key: key };
+    if (type) {
+      body.type = type;
+      body.title = button.getAttribute("data-title") || "";
+      body.url = button.getAttribute("data-url") || "";
+      if (!body.url) {
+        var field = document.querySelector('.link-missing-url[data-key="' + key + '"][data-link-type="' + type + '"]');
+        body.url = field ? field.value : "";
+      }
+    } else {
+      var select = document.querySelector('.link-type[data-key="' + key + '"]');
+      var title = document.querySelector('.link-title[data-key="' + key + '"]');
+      var url = document.querySelector('.link-url[data-key="' + key + '"]');
+      body.type = select ? select.value : "other";
+      body.title = title ? title.value : "";
+      body.url = url ? url.value : "";
+    }
+    post("/api/links/add", body).then(function () { window.location.reload(); }).catch(function (error) {
+      var data = (error && error.data) || {};
+      if (error && error.status === 409 && data.error === "exists") {
+        if (!window.confirm("Replace the existing " + (data.label || "link") + " link?\n\nCurrent: " + (data.current || ""))) { return; }
+        body.replace = true;
+        post("/api/links/add", body).then(function () { window.location.reload(); }).catch(fail);
+        return;
+      }
+      fail(error);
+    });
+  }
+
+  function toggleLinkTitle(select) {
+    var key = select.getAttribute("data-key");
     var title = document.querySelector('.link-title[data-key="' + key + '"]');
-    var url = document.querySelector('.link-url[data-key="' + key + '"]');
-    post("/api/links/add", {
-      key: key,
-      title: title ? title.value : "",
-      url: url ? url.value : ""
-    }).then(function () { window.location.reload(); }).catch(fail);
+    if (title) { title.hidden = select.value !== "other"; }
   }
 
   function supportEmail(button) {
@@ -1684,6 +1712,8 @@
   function removeLink(button) {
     post("/api/links/remove", {
       key: button.getAttribute("data-key"),
+      link_key: button.getAttribute("data-link-key") || "",
+      item: button.getAttribute("data-item") || "",
       url: button.getAttribute("data-url")
     }).then(function () { window.location.reload(); }).catch(fail);
   }

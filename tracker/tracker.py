@@ -997,6 +997,121 @@ def archived_new_emails(items: list, since: str) -> int:
     return sum(1 for email, _trigger, reply in items if not reply and email.date.astimezone() > cutoff)
 
 
+def note_updates(
+    project: Project,
+    project_entry: dict,
+    sheet_row: dict,
+    project_triggers: dict,
+    note_level: str,
+    stage: str,
+) -> dict:
+    """Frontmatter values the tracker fills from email and the APE sheet (empty values dropped)."""
+    entry = project_entry or {}
+    row = sheet_row or {}
+    updates = {
+        "project_no": project.project_no,
+        "so": project.so,
+        "qte": project.qte,
+        "customer": project.customer,
+        "level": note_level,
+        "stage": stage,
+        "assigned": project_triggers.get("assignment", date.min).isoformat()
+        if "assignment" in project_triggers
+        else project.assigned,
+        "sharepoint": entry.get("sharepoint", "") or row.get("project_page", ""),
+        "cpr": entry.get("cpr", ""),
+        "design_review": entry.get("design_review", ""),
+        "previous_dr": list(entry.get("previous_dr") or []),
+        "rmt": entry.get("rmt", ""),
+        "ship_date": entry.get("ship_date", "") or row.get("ship_date", ""),
+        "design_need_by": entry.get("design_need_by", ""),
+        "team": entry.get("team") or [],
+        "project_manager": row.get("pm_name") or row.get("pm") or "",
+        "mechanical_engineer": row.get("me_name") or row.get("me") or "",
+        "automation_engineer": row.get("ae_name") or row.get("ae") or "",
+        "support": row.get("support_name") or row.get("support") or "",
+        "sales_rep": row.get("sales_manager") or "",
+        "instrument": row.get("instrument") or "",
+        "ape_project_id": row.get("project_id") or "",
+        "lab": row.get("lab") or "",
+    }
+    return {key: value for key, value in updates.items() if value not in (None, "", [])}
+
+
+def migrate_user_links(projects: list[Project], stored_state: dict, dry_run: bool = False) -> tuple[dict, list[str]]:
+    """Copy hub-only user_links into each project note's other_links, once per project."""
+    migrated = dict(stored_state.get("user_links_migrated") or {})
+    links_by_key = stored_state.get("user_links") or {}
+    messages: list[str] = []
+    for project in projects:
+        key = project.key
+        if key in migrated or not project.note_path or not notes.lp(project.note_path).is_file():
+            continue
+        links = links_by_key.get(key) or []
+        if not links:
+            continue
+        incoming = {
+            str(link.get("title") or link.get("url") or ""): str(link.get("url") or "")
+            for link in links
+            if link.get("url")
+        }
+        if not incoming:
+            continue
+        if dry_run:
+            messages.append("would copy %d hub link(s) into %s" % (len(incoming), project.note_path))
+            migrated[key] = datetime.now().astimezone().isoformat(timespec="seconds")
+            continue
+        try:
+            changed, _data = notes.set_frontmatter(
+                project.note_path,
+                lambda data: data.__setitem__("other_links", notes.merge_other_links(data.get("other_links"), incoming)),
+            )
+        except OSError as exc:
+            messages.append("could not copy hub links into %s: %s" % (project.note_path, exc))
+            continue
+        migrated[key] = datetime.now().astimezone().isoformat(timespec="seconds")
+        messages.append(
+            "%s %d hub link(s) into %s" % ("copied" if changed else "kept", len(incoming), project.note_path)
+        )
+    return migrated, messages
+
+
+def note_link_fields(project: Project, row: dict, expected: list[str]) -> dict:
+    """Typed links and missing-link flags taken from the project note, which is the master copy."""
+    data: dict = {}
+    if project.note_path and notes.lp(project.note_path).is_file():
+        try:
+            data = notes.split_frontmatter(notes.read_text(project.note_path)[0])[0]
+        except OSError:
+            data = {}
+    if not data:
+        return {"other_links": {}, "na_links": [], "missing_links": notes.missing_links(row, expected)}
+
+    def value(key):
+        raw = data.get(key)
+        return "" if notes.is_not_applicable(raw) else raw
+
+    previous = value("previous_dr")
+    if isinstance(previous, str):
+        previous = [previous] if previous else []
+    elif not isinstance(previous, list):
+        previous = []
+    other = data.get("other_links")
+    return {
+        "sharepoint": str(value("sharepoint") or ""),
+        "cpr": str(value("cpr") or ""),
+        "design_review": str(value("design_review") or ""),
+        "previous_dr": [str(url) for url in previous if url],
+        "rmt": str(value("rmt") or ""),
+        "other_links": dict(other) if isinstance(other, dict) else {},
+        "na_links": [
+            key for key in ("sharepoint", "cpr", "design_review", "rmt")
+            if notes.is_not_applicable(data.get(key))
+        ],
+        "missing_links": notes.missing_links(data, expected),
+    }
+
+
 def build_snapshot(
     today: date,
     projects: list[Project],
@@ -1013,9 +1128,11 @@ def build_snapshot(
     schedule_matched: int = 0,
     archived: dict | None = None,
     frozen: dict | None = None,
+    expected_links: list[str] | None = None,
 ) -> dict:
     archived = archived or {}
     frozen = frozen or {}
+    expected = list(expected_links or notes.EXPECTED_LINKS)
     sheet_rows = {}
     if sheet and sheet.get("ok"):
         sheet_rows = ape_sheet.match(
@@ -1086,6 +1203,16 @@ def build_snapshot(
         if project.key in archived:
             since = str((archived.get(project.key) or {}).get("at") or "")
             archived_extra = {"archived": True, "archived_at": since, "archived_new_emails": archived_new_emails(items, since)}
+        link_fields = note_link_fields(
+            project,
+            {
+                "sharepoint": entry.get("sharepoint", ""),
+                "cpr": entry.get("cpr", ""),
+                "design_review": entry.get("design_review", ""),
+                "rmt": entry.get("rmt", ""),
+            },
+            expected,
+        )
         rows.append(
             {
                 **archived_extra,
@@ -1120,6 +1247,7 @@ def build_snapshot(
                 "rmt": entry.get("rmt", ""),
                 "team": list(entry.get("team") or []),
                 "links": list(entry.get("links") or []),
+                **link_fields,
                 "triggers": {
                     trigger_id: value.isoformat()
                     for trigger_id, value in (triggers.get(project.key) or {}).items()
@@ -1439,26 +1567,14 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             note_data = {}
         if project_entry:
             project_entry["design_review"] = notes.current_dr(note_data.get("design_review"), project_entry.get("design_review", ""))
-        updates = {
-            "project_no": project.project_no,
-            "so": project.so,
-            "qte": project.qte,
-            "customer": project.customer,
-            "level": note_level,
-            "stage": stage,
-            "assigned": project_triggers.get("assignment", date.min).isoformat()
-            if "assignment" in project_triggers
-            else project.assigned,
-            "sharepoint": project_entry.get("sharepoint", ""),
-            "cpr": project_entry.get("cpr", ""),
-            "design_review": project_entry.get("design_review", ""),
-            "previous_dr": list(project_entry.get("previous_dr") or []),
-            "rmt": project_entry.get("rmt", ""),
-            "ship_date": project_entry.get("ship_date", ""),
-            "design_need_by": project_entry.get("design_need_by", ""),
-            "team": project_entry.get("team") or [],
-        }
-        updates = {k: v for k, v in updates.items() if v not in (None, "", [])}
+        updates = note_updates(
+            project,
+            project_entry,
+            sheet_matches.get(project.key) or {},
+            project_triggers,
+            note_level,
+            stage,
+        )
         changed, diff = notes.apply_update(
             project.note_path, updates, tasks, today, dry_run=args.dry_run, stages=stages
         )
@@ -1478,6 +1594,12 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             extra = notes.collect_note_tasks(body)
             if extra:
                 project.tasks = extra
+
+    migrated_links, migration_messages = migrate_user_links(projects, stored_state, args.dry_run)
+    if migration_messages:
+        out("")
+        for line in migration_messages:
+            out(line)
 
     ensure_dashboard_note(cfg, args.dry_run)
 
@@ -1529,6 +1651,7 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
                 "due_overrides": due_overrides,
                 "computed_due": computed_due,
                 "schedule_ticked": schedule_ticked,
+                "user_links_migrated": migrated_links,
                 "last_run": generated,
                 "learned_keys": learned,
                 "auto_created": (list(stored_state.get("auto_created") or []) + list(created or []))[-AUTO_CREATED_LIMIT:],
@@ -1542,6 +1665,7 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             today, projects, triggers, matched, info, pending, unmatched, generated, sheet=sheet,
             hints=so_hints(emails, projects), schedule=schedule_data, schedule_mine=schedule_mine,
             schedule_matched=len(schedule_matches), archived=archived, frozen=frozen,
+            expected_links=list(cfg.get("expected_links") or notes.EXPECTED_LINKS),
         )
         snapshot["conflicts"] = conflicts
         snapshot["auto_create"] = {"enabled": bool(cfg.get("auto_create_projects")), "blocked": block if cfg.get("auto_create_projects") else ""}

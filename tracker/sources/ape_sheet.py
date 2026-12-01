@@ -5,8 +5,10 @@ import os
 import re
 import shutil
 import tempfile
+import zipfile
 from datetime import date, datetime
 from pathlib import Path
+from xml.etree import ElementTree
 
 from openpyxl import load_workbook
 
@@ -66,6 +68,9 @@ COMPLETED_PREFIX = "completed"
 SHAREPOINT = "sharepoint"
 SHORTCUT_PATTERN = "ape project tracking*.url"
 NEW_ROW_DAYS = 45
+
+SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
 def _sheet_cfg(cfg: dict) -> dict:
@@ -522,36 +527,159 @@ def _record(
     return record
 
 
-def _rows_from(ws, tab: str, names: dict[str, str], roles: dict[str, dict[str, str]] | None = None) -> list[dict]:
+def _column_letter(index: int) -> str:
+    letters = ""
+    index += 1
+    while index:
+        index, rest = divmod(index - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def _sheet_hyperlinks(path: Path) -> dict[str, dict[tuple[int, str], str]]:
+    """(row, column) -> hyperlink target for every sheet, read straight from the workbook zip."""
+    found: dict[str, dict[tuple[int, str], str]] = {}
+    try:
+        with zipfile.ZipFile(path) as archive:
+            parts = set(archive.namelist())
+            if "xl/workbook.xml" not in parts or "xl/_rels/workbook.xml.rels" not in parts:
+                return {}
+            workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+            targets = {
+                rel.get("Id"): rel.get("Target") or ""
+                for rel in ElementTree.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+                if rel.get("Id")
+            }
+            for sheet in workbook.iter(SHEET_NS + "sheet"):
+                name = sheet.get("name") or ""
+                target = targets.get(sheet.get(REL_NS + "id") or "") or ""
+                if not name or not target:
+                    continue
+                part = target.lstrip("/")
+                if not part.startswith("xl/"):
+                    part = "xl/" + part
+                if part not in parts:
+                    continue
+                folder, _, file_name = part.rpartition("/")
+                rels_part = "%s/_rels/%s.rels" % (folder, file_name)
+                links: dict[str, str] = {}
+                if rels_part in parts:
+                    for rel in ElementTree.fromstring(archive.read(rels_part)):
+                        if rel.get("Id"):
+                            links[rel.get("Id")] = rel.get("Target") or ""
+                cells: dict[tuple[int, str], str] = {}
+                for hyperlink in ElementTree.fromstring(archive.read(part)).iter(SHEET_NS + "hyperlink"):
+                    ref = (hyperlink.get("ref") or "").upper()
+                    match = re.match(r"^([A-Z]+)(\d+)$", ref)
+                    url = links.get(hyperlink.get(REL_NS + "id") or "") or hyperlink.get("location") or ""
+                    if not match or not url:
+                        continue
+                    cells[(int(match.group(2)), match.group(1))] = url
+                found[name] = cells
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, ElementTree.ParseError):
+        return {}
+    return found
+
+
+def _link_parts(cfg: dict) -> tuple[str, str]:
+    """SharePoint host and site used to resolve the workbook's relative links."""
+    sheet = _sheet_cfg(cfg)
+    raw = str(sheet.get("link_base") or sheet.get("url") or "").strip()
+    match = re.match(r"^(https?://[^/?#]+)", raw)
+    if not match:
+        return "", ""
+    host = match.group(1)
+    site = ""
+    found = re.search(r"/sites/([^/?#]+)", raw)
+    if found:
+        site = found.group(1)
+    else:
+        found = re.search(r"/:[a-z]+:/s/([^/?#]+)", raw)
+        if found:
+            site = found.group(1)
+    return host, site
+
+
+def resolve_link(target: str, host: str, site: str) -> str:
+    """Absolute SharePoint URL for a workbook hyperlink, or "" when it cannot be resolved."""
+    text = str(target or "").strip()
+    while text.startswith("../"):
+        text = text[3:]
+    if not text:
+        return ""
+    if text.startswith("http://") or text.startswith("https://"):
+        return text
+    if not host:
+        return ""
+    if text.startswith(":"):
+        return host + "/" + text[1:].lstrip("/")
+    if text.startswith("sites/"):
+        return host + "/" + text
+    if not site:
+        return ""
+    first = text.split("/", 1)[0]
+    if "Project%20Database" in first or "Project Database" in first:
+        return "%s/sites/%s/%s" % (host, site, text)
+    return ""
+
+
+def _rows_from(
+    ws,
+    tab: str,
+    names: dict[str, str],
+    roles: dict[str, dict[str, str]] | None = None,
+    links: dict[tuple[int, str], str] | None = None,
+    offset: int = 0,
+) -> list[dict]:
     rows: list[dict] = []
     columns: dict[str, int] = {}
     header_seen = False
+    sk_column = ""
     for index, row in enumerate(ws.iter_rows(values_only=True), start=1):
         if not header_seen:
             columns = _columns(row)
             header_seen = True
+            sk_column = _column_letter(columns["sk"]) if "sk" in columns else ""
             continue
         if not columns:
             break
         record = _record(row, columns, tab, index, names, roles)
         if record is not None:
+            record["project_page"] = (links or {}).get((index + offset, sk_column), "") if sk_column else ""
             rows.append(record)
     return rows
 
 
-def _read(path: Path) -> tuple[list[dict], dict[str, str]]:
+def _row_offset(ws) -> int:
+    try:
+        return max(int(getattr(ws, "min_row", 1) or 1) - 1, 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _read(path: Path, cfg: dict | None = None) -> tuple[list[dict], dict[str, str]]:
     wb = load_workbook(path, read_only=True, data_only=True)
     try:
         names = _names_map(wb)
         roles = _role_names(wb)
+        host, site = _link_parts(cfg or {})
+        hyperlinks = _sheet_hyperlinks(path)
         rows: list[dict] = []
         for tab, sheet_name in TABS:
             if sheet_name not in wb.sheetnames:
                 continue
-            rows.extend(_rows_from(wb[sheet_name], tab, names, roles))
+            ws = wb[sheet_name]
+            rows.extend(
+                _rows_from(ws, tab, names, roles, hyperlinks.get(sheet_name) or {}, _row_offset(ws))
+            )
         for sheet_name in wb.sheetnames:
             if sheet_name.strip().lower().startswith(COMPLETED_PREFIX):
-                rows.extend(_rows_from(wb[sheet_name], COMPLETED_TAB, names, roles))
+                ws = wb[sheet_name]
+                rows.extend(
+                    _rows_from(ws, COMPLETED_TAB, names, roles, hyperlinks.get(sheet_name) or {}, _row_offset(ws))
+                )
+        for record in rows:
+            record["project_page"] = resolve_link(record.get("project_page") or "", host, site)
         return rows, names
     finally:
         wb.close()
@@ -624,7 +752,7 @@ def load(cfg: dict, download: bool | None = None) -> dict:
                     )
                     return result
                 raise
-        rows, names = _read(copy_path)
+        rows, names = _read(copy_path, cfg)
         age_hours = (datetime.now().timestamp() - stat.st_mtime) / 3600.0
         result.update(
             {
