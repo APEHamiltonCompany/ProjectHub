@@ -428,10 +428,7 @@ class HubAppTests(unittest.TestCase):
         self.assertEqual(payload["title"], "Acme QTE-1")
         self.assertEqual(payload["hub_url"], "http://localhost:8765/p/0207000")
         urls = [link["url"] for link in payload["links"]]
-        self.assertEqual(
-            urls,
-            ["https://example.com/sp", "https://example.com/deck.pptx"],
-        )
+        self.assertEqual(urls, ["https://example.com/sp"])
 
         plain = self.client.get("/api/project/0207000/links", headers=dict(HOST, **{"Origin": ORIGIN}))
         self.assertIsNone(plain.headers.get("Access-Control-Allow-Origin"))
@@ -441,18 +438,23 @@ class HubAppTests(unittest.TestCase):
             "/api/links/add", {"key": "0207000", "title": "CPR", "url": "https://example.com/cpr"}
         )
         self.assertEqual(added.status_code, 200)
+        data, _raw, _body = notes.split_frontmatter(self.note.read_text(encoding="utf-8"))
+        self.assertEqual(data["other_links"], {"CPR": "https://example.com/cpr"})
         state = json.loads(self.state_path.read_text(encoding="utf-8"))
-        self.assertEqual(state["user_links"]["0207000"][0]["url"], "https://example.com/cpr")
+        self.assertNotIn("0207000", state.get("user_links") or {})
 
         self.assertEqual(
             self.post("/api/links/add", {"key": "0207000", "title": "x", "url": "file:///c:/x"}).status_code,
             400,
         )
 
-        removed = self.post("/api/links/remove", {"key": "0207000", "url": "https://example.com/cpr"})
+        removed = self.post(
+            "/api/links/remove",
+            {"key": "0207000", "link_key": "other_links", "item": "CPR", "url": "https://example.com/cpr"},
+        )
         self.assertEqual(removed.status_code, 200)
-        state = json.loads(self.state_path.read_text(encoding="utf-8"))
-        self.assertEqual(state["user_links"]["0207000"], [])
+        data, _raw, _body = notes.split_frontmatter(self.note.read_text(encoding="utf-8"))
+        self.assertNotIn("other_links", data)
 
     def test_pending_dismiss_and_preview(self):
         preview = self.client.get("/api/pending/preview?message_id=msg-1", headers=HOST)
