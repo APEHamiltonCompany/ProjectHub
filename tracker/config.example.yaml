@@ -67,6 +67,12 @@ auto_create_projects: false
 #   - {id: at_notification, label: A&T notification, stage: System Test, keywords: [A&T Notification]}
 # Days ahead that count as "due soon" in the tracker summary.
 due_soon_days: 3
+# Links the project page flags as missing; set a key to n/a in the note to silence it.
+expected_links:
+  - sharepoint
+  - cpr
+  - rmt
+  - design_review
 # Legacy: used only when project_files (below) is not set. Copied as "TimeEstimates <SO>.xlsx".
 time_estimate_template: ""
 

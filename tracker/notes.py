@@ -45,9 +45,41 @@ FRONTMATTER_KEYS = [
     "ship_date",
     "design_need_by",
     "team",
+    "project_manager",
+    "mechanical_engineer",
+    "automation_engineer",
+    "support",
+    "sales_rep",
+    "instrument",
+    "ape_project_id",
+    "lab",
+    "other_links",
 ]
 
-FILL_ONLY_KEYS = ("sharepoint", "cpr", "rmt", "ship_date", "design_need_by", "team")
+APE_NOTE_KEYS = (
+    "project_manager",
+    "mechanical_engineer",
+    "automation_engineer",
+    "support",
+    "sales_rep",
+    "instrument",
+    "ape_project_id",
+    "lab",
+)
+
+FILL_ONLY_KEYS = ("sharepoint", "cpr", "rmt", "ship_date", "design_need_by", "team") + APE_NOTE_KEYS
+
+NOT_APPLICABLE = "n/a"
+
+EXPECTED_LINKS = ["sharepoint", "cpr", "rmt", "design_review"]
+
+LINK_LABELS = {
+    "sharepoint": "SharePoint project page",
+    "cpr": "CPR",
+    "design_review": "Design review",
+    "rmt": "Risk & Issues (RMT)",
+    "previous_dr": "Previous design review",
+}
 
 STAGE_HEADINGS = ("Pre-Kickoff", "Pre-Fabrication", "System Test", "Closeout", "Completion")
 CHILD_INDENT = "    "
@@ -60,6 +92,20 @@ HEADING_RE = re.compile(
 
 def is_empty(value) -> bool:
     return value is None or value == "" or value == [] or value == {}
+
+
+def is_not_applicable(value) -> bool:
+    """True when the note marks the field as deliberately not applicable."""
+    return str(value).strip().lower() == NOT_APPLICABLE
+
+
+def missing_links(frontmatter: dict, expected) -> list[str]:
+    """Expected link keys the note leaves empty (n/a silences a key)."""
+    data = frontmatter if isinstance(frontmatter, dict) else {}
+    return [
+        key for key in expected or ()
+        if is_empty(data.get(key)) and not is_not_applicable(data.get(key))
+    ]
 
 
 def lp(path: str | Path) -> Path:
@@ -127,6 +173,24 @@ def dump_frontmatter(data: dict) -> str:
     return "---\n" + "\n".join(lines) + "\n---\n"
 
 
+def set_frontmatter(path: str | Path, mutate) -> tuple[bool, dict]:
+    """Let mutate change the note's frontmatter in place; write only when the text changed."""
+    text, newline, bom, encoding = read_text(path)
+    data, raw, body = split_frontmatter(text)
+    working = dict(data)
+    mutate(working)
+    if raw is None:
+        new_text = dump_frontmatter(working) + body if working else text
+    elif working != data:
+        new_text = dump_frontmatter(working) + body
+    else:
+        new_text = text
+    if new_text == text:
+        return False, data
+    write_text(path, new_text, newline, bom, encoding)
+    return True, working
+
+
 def current_dr(existing, new: str) -> str:
     """The note's current design review: filled when empty, replaced only by a verifiably newer revision."""
     existing = "" if is_empty(existing) else str(existing)
@@ -135,6 +199,26 @@ def current_dr(existing, new: str) -> str:
     if extract.is_newer_revision(extract.link_file_name({"url": new}), extract.link_file_name({"url": existing})):
         return new
     return existing
+
+
+def merge_other_links(existing, incoming) -> dict:
+    """Union other_links by URL, keeping existing entries and numbering title collisions."""
+    out = dict(existing) if isinstance(existing, dict) else {}
+    urls = {str(url) for url in out.values()}
+    items = incoming.items() if isinstance(incoming, dict) else ()
+    for title, url in items:
+        url = str(url or "")
+        if not url or url in urls:
+            continue
+        name = str(title or url)
+        if name in out and out[name] != url:
+            index = 2
+            while "%s (%d)" % (name, index) in out:
+                index += 1
+            name = "%s (%d)" % (name, index)
+        out[name] = url
+        urls.add(url)
+    return out
 
 
 def merge_frontmatter(data: dict, updates: dict) -> dict:
@@ -150,10 +234,17 @@ def merge_frontmatter(data: dict, updates: dict) -> dict:
     for key, value in updates.items():
         if value is None:
             continue
+        if is_not_applicable(merged.get(key)):
+            continue
         if key in FILL_ONLY_KEYS and not is_empty(merged.get(key)):
             continue
         if key == "design_review":
             merged[key] = current_dr(merged.get(key), value)
+            continue
+        if key == "other_links":
+            links = merge_other_links(merged.get(key), value)
+            if links:
+                merged[key] = links
             continue
         if isinstance(value, (list, tuple)):
             existing = merged.get(key)

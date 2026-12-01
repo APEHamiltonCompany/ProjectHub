@@ -224,14 +224,30 @@
     <section class="panel">
       <div class="panel-head"><h2>Links</h2><span class="small muted">{{ links|length }}</span>
         <button type="button" class="btn small" data-action="support-email" data-key="{{ project.key }}" title="Open an Applications Project Support draft in Outlook (not sent)">Project Support Email</button></div>
+      {% if missing_links %}
+      <div class="missing-links">
+        <h3 class="small">Missing links</h3>
+        <ul class="link-list">
+          {% for item in missing_links %}
+          <li class="missing-link">
+            <span class="link-item">{{ item.label }}</span>
+            <input type="text" class="link-missing-url" data-key="{{ project.key }}" data-link-type="{{ item.key }}" placeholder="Paste URL" aria-label="{{ item.label }} url">
+            <button type="button" class="btn small" data-action="link-add" data-key="{{ project.key }}" data-link-type="{{ item.key }}">Save</button>
+            <div class="small muted">Not available yet? Add <code>{{ item.key }}:</code> to the project note, or set <code>{{ item.key }}: n/a</code> if this project won't have one.</div>
+          </li>
+          {% endfor %}
+        </ul>
+        <button type="button" class="btn small ghost" data-action="open" data-key="{{ project.key }}" data-what="note">Open note</button>
+      </div>
+      {% endif %}
       <ul class="link-list">
         {% for link in links %}
         <li>
           {% set is_dr = link.title in ('Current DR', 'Previous DR') %}
           <span class="link-icon link-icon-{{ 'sharepoint' if link.title == 'Project page' else 'cpr' if link.title == 'CPR' or is_dr else 'rmt' if link.title == 'Risk & Issues' else 'other' }}">{{ 'SP' if link.title == 'Project page' else 'CPR' if link.title == 'CPR' else 'DR' if is_dr else 'RMT' if link.title == 'Risk & Issues' else 'LINK' }}</span>
           <a class="link-item" href="{{ link.url }}" target="_blank" rel="noopener">{{ link.title }}</a>
-          {% if link.user %}
-          <button type="button" class="btn small ghost danger" data-action="link-remove" data-key="{{ project.key }}" data-url="{{ link.url }}">Remove</button>
+          {% if link.key %}
+          <button type="button" class="btn small ghost danger" data-action="link-remove" data-key="{{ project.key }}" data-link-key="{{ link.key }}" data-item="{{ link.item or '' }}" data-url="{{ link.url }}">Remove</button>
           {% endif %}
         </li>
         {% else %}
@@ -239,10 +255,30 @@
         {% endfor %}
       </ul>
       <div class="link-form">
+        <select class="link-type" data-key="{{ project.key }}" aria-label="Link type">
+          <option value="other" selected>Other</option>
+          <option value="sharepoint">SharePoint project page</option>
+          <option value="cpr">CPR</option>
+          <option value="design_review">Design review</option>
+          <option value="rmt">Risk &amp; Issues (RMT)</option>
+        </select>
         <input type="text" class="link-title" data-key="{{ project.key }}" placeholder="Title" aria-label="Link title">
         <input type="text" class="link-url" data-key="{{ project.key }}" placeholder="https://..." aria-label="Link url">
         <button type="button" class="btn" data-action="link-add" data-key="{{ project.key }}">Add link</button>
       </div>
+      {% if link_suggestions %}
+      <div class="link-suggestions">
+        <h3 class="small">Found in email (not saved)</h3>
+        <ul class="link-list">
+          {% for link in link_suggestions %}
+          <li>
+            <a class="link-item" href="{{ link.url }}" target="_blank" rel="noopener">{{ link.title }}</a>
+            <button type="button" class="btn small" data-action="link-add" data-key="{{ project.key }}" data-link-type="other" data-title="{{ link.title }}" data-url="{{ link.url }}">Add to note</button>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
     </section>
 
     <section class="panel">

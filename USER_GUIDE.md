@@ -4,7 +4,7 @@ Everything runs on your PC. The tracker reads classic Outlook (read-only), works
 
 Ground rules built into the system:
 - It never ticks, strikes or closes anything. It only adds unticked `- [ ]` lines. You mark a step `[x]` (done) or `[-]` (not needed for this project), and your marks are kept exactly as you wrote them.
-- It doesn't connect to SharePoint. Links shown in the hub are URLs copied from email bodies or ones you added.
+- It doesn't connect to SharePoint. Each project's `.md` note holds that project's links and the hub shows what the note says; links found in emails are only offered until you add them to the note.
 - It never sends email and doesn't read Sent Items.
 - The hub only listens on your own PC (127.0.0.1). Other computers can't reach it.
 
@@ -108,6 +108,12 @@ After a restart:
 - Reload any open hub tabs. The security token changes on every restart, so a page opened before the restart gets "403 forbidden" when you click something.
 
 Restart the hub after you edit `tracker\config.yaml` or `tracker\rules.yaml` by hand, or after you update the code. Changes made on the Settings page apply without a restart.
+
+### 1.5b Update the hub
+```bash
+git pull
+```
+Then double-click `restart_hub.cmd`. No new packages and no config changes are needed. The first refresh after the update copies the links you had added on project pages into each note's `other_links` once; the old copies stay in `tracker\state.json` so you can roll back to an older hub version, which keeps working with the new note fields. To see the change before it is written, run `.venv\Scripts\python.exe -m tracker.tracker --dry-run`; it prints what would change and writes nothing.
 
 ### 1.6a Project folder layout
 `project_folder_layout` in `config.yaml` (also in the setup window) controls where new project folders go:
@@ -239,7 +245,7 @@ Only assignment emails with you on the **To:** line count. If you are only on CC
 Click a project name, or go to `http://localhost:8765/p/<project number>` (for example `/p/0200000`). The page has:
 - **Header**: customer, SO/QTE, level, stage, ship date with days left, design need-by date, team. **Stage** is a dropdown: pick a stage to set it by hand (shown as "set by hand"; stored as `stage_manual:` in the note frontmatter). A stage set by hand always wins over emails. Choose **Follow emails** to go back to the stage the emails give.
 - **SO numbers** (header): when a quote becomes an order, type the SO number(s) and click **Add SO**. The QTE stays on the project, so old emails still match. With **rename folder** ticked (default) the folder becomes `SO-285770 (QTE-054686)`; untick it to keep the name. Task ticks, notes, due-date changes and your links carry over. If an email subject names the project's QTE and a new SO, the header shows **Add SO-…** (one click) or **Dismiss** (never suggest that SO again).
-- **Links**: SharePoint, CPR, RMT and other links found in the project's emails. Use **Add link** for your own (for example the pptx), and remove links you don't need.
+- **Links**: the panel lists the links in the project note: SharePoint project page, CPR, current and previous design review, Risk & Issues (RMT) and your own links. **Add link** has a type picker and writes straight into the note's frontmatter; when that type already has a link the hub asks before replacing it, and a replaced design review moves to `previous_dr`. **Remove** works on every link. Links found in the project's emails that the note does not have yet are listed under **Found in email (not saved)** with **Add to note**. See 2.3a.
 - **Open as tab group** (with the extension): creates a Chrome tab group named after the project, holding this page and every link. If the group already exists, it focuses that group instead.
 - **Open folder** opens the project folder in Explorer. **Open note in editor** opens the `.md` file in your default editor.
 - **Stage stepper and mini timeline**: where the project is, and its tasks on a small Gantt chart.
@@ -271,6 +277,15 @@ Click a project name, or go to `http://localhost:8765/p/<project number>` (for e
 - **Emails** and **Folder files**: this project's emails and the files in its folder.
 
 You can still edit the `.md` in any editor. The tracker only rewrites the section between `<!-- tracker:start -->` and `<!-- tracker:end -->`, and keeps your `[x]`/`[-]` marks and any due dates you changed inside it.
+
+### 2.3a The note frontmatter is the master copy
+The frontmatter at the top of each project note is the master copy of that project's metadata and links. The hub and the tracker both read it, and the tracker only fills a field that is empty, so anything you type there is never overwritten.
+
+Fields the tracker fills from the APE tracker sheet when they are empty: `project_manager`, `mechanical_engineer`, `automation_engineer`, `support`, `sales_rep`, `instrument`, `ape_project_id` and `lab`. The sheet's ship date fills `ship_date` when no email supplied one, and the hyperlink in its "SK# & Project Page Link" cell fills `sharepoint` when no email provided it.
+
+Links live in the same frontmatter: `sharepoint`, `cpr`, `design_review`, `previous_dr`, `rmt`, and `other_links`, a `Title: url` mapping for any extra links. The Links panel on the project page reads these fields, so a link you add in Obsidian shows up in the hub and the other way round.
+
+**Missing links.** The project page has a **Missing links** box and board and Focus cards carry an **N links missing** pill. Which links count is `expected_links` in `tracker\config.yaml` (default `sharepoint`, `cpr`, `rmt`, `design_review`). Paste a URL in the box and click **Save** to fill that field, or **Open note** to edit the note yourself. Set a field to `n/a` in the note to silence its notice for a project that won't have one. A link the tracker fills from an email or the sheet comes back on the next refresh if you remove it, unless you set the field to `n/a` or put your own link there.
 
 ### 2.4 Mark steps done or not needed
 - Done: `[x]`. Not needed for this project: `[-]`.
@@ -373,7 +388,7 @@ Open **Projects** in the sidebar, or `http://localhost:8765/projects`. It lists 
 - **Open folder** opens the project folder in Explorer.
 - **Archive** is manual only (nothing is archived automatically and there is no "archive all"). The button is on Completion cards on the Board, on every project page and on each row here. The folder is **never moved**: the hub records it in `state.json` (`archived_projects`), stops reading its note from R: (the tracker reuses the project's last snapshot entry), and hides it from the board, the timeline, the task lists, the KPI tiles and the sidebar. Its SO/QTE numbers still match emails; the project page and the Archived list show how many new emails arrived since it was archived. **Show archived** (next to **Fit columns** on the Board) adds an **Archived** column. **Reactivate** (Board card, project page, or the **Archived** section here) removes it from the list and starts a refresh so the note is read again.
 - **Old _Archive folders**: folders moved to `_Archive` by an older version are listed in their own section (only when there are any) with **Restore** (moves the folder back) and **Open folder**.
-- **Delete** asks a simple OK/Cancel confirm. The folder is then moved to `backups\deleted_projects\<YYYYmmdd_HHMMSS>_<folder name>`, never erased. Its saved links are removed and any pending assignment for it is marked deleted. Nested projects are backed up as `<stamp>_<Customer> - SO-######`. The **Deleted** section lists these backups newest first, with **Restore** (moves the folder back to its original place, recreating the customer folder if needed) and **Open folder**.
+- **Delete** asks a simple OK/Cancel confirm. The folder is then moved to `backups\deleted_projects\<YYYYmmdd_HHMMSS>_<folder name>`, never erased. Its hub-only links are removed and any pending assignment for it is marked deleted. Nested projects are backed up as `<stamp>_<Customer> - SO-######`. The **Deleted** section lists these backups newest first, with **Restore** (moves the folder back to its original place, recreating the customer folder if needed) and **Open folder**.
 - If a file in the folder is open (Excel, Word, a PDF viewer), Windows can refuse the move. Close it and try again; the hub says "Could not move the folder (is a file open?)".
 - Restore never overwrites: if a folder with that name is already in the vault, you get a message instead.
 - Buttons that start work (**Refresh now**, Create, Link, Simulate, Archive, Delete, Restore, Open as tab group) show a small spinner and are disabled until the work finishes.
@@ -526,7 +541,7 @@ Logs: `output\last_run.log` (tracker runs), `output\hub_last_run.log` (latest hu
 - Before the one-time note migrations, copies of every note were saved under `backups\<date-time>-...\`.
 - OneDrive version history is also available for every note (right-click > Version history).
 - The backup vault (2.12) keeps a daily copy of the project folder; deleted files go to `<backup>\.projecthub_deleted\`, and R: files replaced by an import go to `backups\<date-time>_import\`.
-- `tracker\state.json` stores pending assignments, triage choices, due overrides, tick dates and your added links. Copy it if you want a backup.
+- `tracker\state.json` stores pending assignments, triage choices, due overrides and tick dates. Your links are in each project note's frontmatter (`other_links` and the typed link fields), so they travel with the note. Copy `state.json` if you want a backup of the rest.
 
 ---
 

@@ -13,7 +13,7 @@ import time
 import webbrowser
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import yaml
 from flask import Flask, abort, g, jsonify, render_template, request, send_file, url_for
@@ -1064,30 +1064,71 @@ def create_app(
                 groups.append({"id": category, "label": label, "tasks": tasks})
         return groups
 
+    def note_frontmatter(project: dict) -> dict:
+        path = project.get("note_path") or ""
+        text = note_cache.read(path) if path else None
+        if not text:
+            return {}
+        data, _raw, _body = notes.split_frontmatter(text)
+        return data if isinstance(data, dict) else {}
+
     def project_links(project: dict, state: dict) -> list[dict]:
+        data = note_frontmatter(project)
         out: list[dict] = []
         seen: set[str] = set()
-        for title, url in (
-            ("Project page", project.get("sharepoint")),
-            ("CPR", project.get("cpr")),
-            ("Current DR", project.get("design_review")),
-            *(("Previous DR", url) for url in support_mod.previous_drs(project)),
-            ("Risk & Issues", project.get("rmt")),
-        ):
-            if url and url not in seen and _is_http(url):
-                seen.add(url)
-                out.append({"title": title, "url": url})
-        for link in project.get("links") or []:
-            url = link.get("url") or ""
-            if url and url not in seen and _is_http(url):
-                seen.add(url)
-                out.append({"title": link.get("title") or url, "url": url})
-        for link in (state.get("user_links") or {}).get(project.get("key")) or []:
-            url = link.get("url") or ""
-            if url and url not in seen and _is_http(url):
-                seen.add(url)
-                out.append({"title": link.get("title") or url, "url": url, "user": True})
+
+        def add(title, url, key, item=None, user=False):
+            url = str(url or "")
+            if not url or url in seen or not _is_http(url):
+                return
+            seen.add(url)
+            entry = {"title": title, "url": url, "key": key}
+            if item is not None:
+                entry["item"] = item
+            if user:
+                entry["user"] = True
+            out.append(entry)
+
+        def value(key):
+            if key in data:
+                raw = data.get(key)
+                return "" if notes.is_not_applicable(raw) else raw
+            return project.get(key)
+
+        add("Project page", value("sharepoint"), "sharepoint")
+        add("CPR", value("cpr"), "cpr")
+        add("Current DR", value("design_review"), "design_review")
+        previous = value("previous_dr")
+        if isinstance(previous, str):
+            previous = [previous] if previous else []
+        for url in previous if isinstance(previous, list) else []:
+            add("Previous DR", url, "previous_dr")
+        add("Risk & Issues", value("rmt"), "rmt")
+        other = data.get("other_links")
+        for title, url in (other.items() if isinstance(other, dict) else ()):
+            add(str(title), url, "other_links", item=str(title))
+        if project.get("key") not in (state.get("user_links_migrated") or {}):
+            for link in (state.get("user_links") or {}).get(project.get("key")) or []:
+                add(link.get("title") or link.get("url") or "", link.get("url"), "user", user=True)
         return out
+
+    def project_link_suggestions(project: dict, links: list[dict]) -> list[dict]:
+        """Links found in email that the note does not have yet."""
+        seen = {link.get("url") for link in links}
+        out: list[dict] = []
+        for link in project.get("links") or []:
+            url = str(link.get("url") or "")
+            if not url or url in seen or not _is_http(url):
+                continue
+            seen.add(url)
+            out.append({"title": link.get("title") or url, "url": url})
+        return out
+
+    def project_missing_links(project: dict) -> list[dict]:
+        data = note_frontmatter(project)
+        expected = list(cfg.get("expected_links") or notes.EXPECTED_LINKS)
+        keys = notes.missing_links(data if data else project, expected)
+        return [{"key": key, "label": notes.LINK_LABELS.get(key, key)} for key in keys]
 
     def rel_folder(folder: str | Path) -> str:
         return matcher.relative_folder(live["vault"], folder)
@@ -1580,6 +1621,7 @@ def create_app(
                     if dated
                     else None,
                     "links": len(project_links(project, state)),
+                    "missing_links": project_missing_links(project),
                     "archived": bool(project.get("archived")),
                     "archived_new_emails": int(project.get("archived_new_emails") or 0),
                     "can_archive": (project.get("stage") or "") == COMPLETION_STAGE,
@@ -1831,11 +1873,14 @@ def create_app(
                     "kind": item["kind"],
                 }
             )
+        links = project_links(project, state)
         return render_template(
             "project.html",
             project=project,
             groups=group_by_stage(tasks, ["My tasks"] + stage_order, tree=True),
-            links=project_links(project, state),
+            links=links,
+            link_suggestions=project_link_suggestions(project, links),
+            missing_links=project_missing_links(project),
             note=view,
             files=files,
             project_file_rows=project_files.status(
@@ -2535,24 +2580,97 @@ def create_app(
         payload = request.get_json(silent=True) or {}
         key = str(payload.get("key") or "")
         url = str(payload.get("url") or "").strip()
-        title = str(payload.get("title") or "").strip() or url
+        title = str(payload.get("title") or "").strip()
+        kind = str(payload.get("type") or "other").strip().lower()
+        replace = bool(payload.get("replace"))
         if not _is_http(url):
             return jsonify({"error": "only http/https urls are accepted"}), 400
+        if kind not in notes.LINK_LABELS and kind != "other":
+            return jsonify({"error": "unknown link type"}), 400
+        project = project_by_key(key)
+        if project is None:
+            return jsonify({"error": "unknown project"}), 404
+        path = project.get("note_path") or ""
+        if not path or not notes.lp(path).is_file():
+            return jsonify({"error": "note missing"}), 404
+        label = notes.LINK_LABELS.get(kind, "Other")
+        conflict: dict = {}
 
-        def apply(state: dict) -> list:
-            links = state.setdefault("user_links", {}).setdefault(key, [])
-            if not any(link.get("url") == url for link in links):
-                links.append({"title": title, "url": url})
-            return links
+        def mutate(data: dict) -> None:
+            if kind == "other":
+                name = title or unquote(urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]) or urlparse(url).netloc
+                data["other_links"] = notes.merge_other_links(data.get("other_links"), {name: url})
+                return
+            current = data.get(kind)
+            if not notes.is_empty(current) and not notes.is_not_applicable(current) and str(current) != url:
+                if not replace:
+                    conflict["current"] = str(current)
+                    return
+                if kind == "design_review":
+                    previous = data.get("previous_dr")
+                    previous = [] if notes.is_empty(previous) else (previous if isinstance(previous, list) else [previous])
+                    if current not in previous:
+                        previous.insert(0, str(current))
+                    data["previous_dr"] = previous
+            data[kind] = url
 
-        links = mutate_state(apply)
-        return jsonify({"key": key, "links": links})
+        with mutex:
+            with locking.file_lock(lock_file):
+                changed, data = notes.set_frontmatter(path, mutate)
+        if conflict:
+            return jsonify({"error": "exists", "current": conflict["current"], "label": label}), 409
+        note_cache.forget(path)
+        update = {kind: data.get(kind) if kind != "other" else data.get("other_links")}
+        update["other_links"] = data.get("other_links") if isinstance(data.get("other_links"), dict) else {}
+        update["missing_links"] = notes.missing_links(data, list(cfg.get("expected_links") or notes.EXPECTED_LINKS))
+        patch_snapshot({key: update})
+        return jsonify({"key": key, "ok": True, "changed": changed})
 
     @app.post("/api/links/remove")
     def api_links_remove():
         payload = request.get_json(silent=True) or {}
         key = str(payload.get("key") or "")
+        link_key = str(payload.get("link_key") or "")
+        item = str(payload.get("item") or "")
         url = str(payload.get("url") or "").strip()
+        project = project_by_key(key)
+        if project is None:
+            return jsonify({"error": "unknown project"}), 404
+        path = project.get("note_path") or ""
+        if link_key and link_key != "user" and path and notes.lp(path).is_file():
+            def mutate(data: dict) -> None:
+                if link_key == "other_links":
+                    links = data.get("other_links")
+                    if isinstance(links, dict):
+                        keep = {
+                            name: value for name, value in links.items()
+                            if name != item and str(value) != url
+                        }
+                        if keep:
+                            data["other_links"] = keep
+                        else:
+                            data.pop("other_links", None)
+                    return
+                if link_key == "previous_dr":
+                    previous = data.get("previous_dr")
+                    previous = previous if isinstance(previous, list) else ([previous] if previous else [])
+                    keep = [value for value in previous if str(value) != url]
+                    if keep:
+                        data["previous_dr"] = keep
+                    else:
+                        data.pop("previous_dr", None)
+                    return
+                data[link_key] = ""
+
+            with mutex:
+                with locking.file_lock(lock_file):
+                    _changed, data = notes.set_frontmatter(path, mutate)
+            note_cache.forget(path)
+            update = {link_key: data.get(link_key) if link_key != "other_links" else data.get("other_links") or {}}
+            update["other_links"] = data.get("other_links") if isinstance(data.get("other_links"), dict) else {}
+            update["missing_links"] = notes.missing_links(data, list(cfg.get("expected_links") or notes.EXPECTED_LINKS))
+            patch_snapshot({key: update})
+            return jsonify({"key": key, "ok": True})
 
         def apply(state: dict) -> list:
             links = state.setdefault("user_links", {}).get(key) or []
@@ -2814,6 +2932,9 @@ def create_app(
             links = state.get("user_links") or {}
             links.pop(key, None)
             state["user_links"] = links
+            migrated = state.get("user_links_migrated") or {}
+            migrated.pop(key, None)
+            state["user_links_migrated"] = migrated
             (state.get("archived_projects") or {}).pop(key, None)
             for entry in (state.get("pending") or {}).values():
                 names = {str(entry.get("suggested_folder") or ""), projects_mod.suggested_folder(cfg, entry)}
