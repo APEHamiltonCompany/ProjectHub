@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Which project? - Project Hub{% endblock %}
+{% block page_title %}Which project?{% endblock %}
+{% block content %}
+
+<section class="panel">
+  <div class="panel-head"><h2>{{ old_key }}</h2></div>
+  <p class="small muted">Projects are now keyed by Sales Order. {{ old_key }} used to open one page for several projects that share that 020 number. Pick the one you want:</p>
+  <ul>
+    {% for project in choices %}
+    <li><a href="{{ url_for('project_page', key=project.key) }}">{{ project.name }}</a>
+      <span class="small muted">{{ project.customer }}{% if project.so %} &middot; {{ project.so | join(", ") }}{% endif %}</span></li>
+    {% endfor %}
+  </ul>
+  <p class="small"><a href="{{ url_for('dashboard') }}">Back to the Dashboard</a></p>
+</section>
+
+{% endblock %}

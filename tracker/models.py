@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Optional
@@ -67,7 +68,31 @@ class Project:
     schedule_project: str = ""
     schedule_unlinked: bool = False
     archived: bool = False
+    hub_key: str = ""
 
     @property
     def key(self) -> str:
-        return self.project_no or (self.so[0] if self.so else "") or (self.qte[0] if self.qte else "") or self.name
+        """The hub's id for the project: hub_key when the scan fixed one (archived projects keep their old key,
+        clashing folders get a qualified one), else the Sales Order (see base_key)."""
+        return self.hub_key or base_key(self.name, self.so, self.qte, self.project_no)
+
+
+SO_IN_NAME_RE = re.compile(r"(?<![A-Za-z0-9])SO[-\s]?(\d{6})(?![A-Za-z0-9])", re.I)
+QTE_IN_NAME_RE = re.compile(r"(?<![A-Za-z0-9])QTE[-\s]?(\d{6})(?![A-Za-z0-9])", re.I)
+
+
+def base_key(name: str, so: list[str], qte: list[str], project_no: str) -> str:
+    """Projects are keyed by Sales Order, never by the 020 number (one 020 part is reused across customers and
+    orders): the first SO in the folder name, else the note's first SO, then the QTE the same way, then the 020
+    number (old folders named only by it), then the folder name."""
+    found = SO_IN_NAME_RE.search(name or "")
+    if found:
+        return "SO-" + found.group(1)
+    if so:
+        return sorted(so)[0]
+    found = QTE_IN_NAME_RE.search(name or "")
+    if found:
+        return "QTE-" + found.group(1)
+    if qte:
+        return sorted(qte)[0]
+    return project_no or name

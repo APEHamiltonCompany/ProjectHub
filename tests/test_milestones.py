@@ -30,7 +30,8 @@ SCHEDULE = [
 
 
 def project() -> Project:
-    return Project(folder="x", name="SO-111111", project_no="0207001", so=["SO-111111"])
+    # a note made before projects were keyed by Sales Order: its task ids keep the old 020 prefix (pinned)
+    return Project(folder="x", name="SO-111111", project_no="0207001", so=["SO-111111"], id_prefix="p0207001")
 
 
 def by_id(tasks: list[Task]) -> dict[str, Task]:

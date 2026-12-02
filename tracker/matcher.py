@@ -230,32 +230,103 @@ def build_projects(
 
 
 def build_index(projects: Iterable[Project]) -> dict[str, dict[str, Project]]:
-    index = {"project_no": {}, "so": {}, "qte": {}}
-    for project in projects:
+    """Number -> project. Active projects win over archived ones. A 020 number shared by several active projects
+    maps to none of them (one 020 part is reused across customers and orders, so it cannot say which)."""
+    projects = list(projects)
+    ordered = [p for p in projects if not p.archived] + [p for p in projects if p.archived]
+    index: dict[str, dict[str, Project]] = {"project_no": {}, "so": {}, "qte": {}}
+    active_owners: dict[str, int] = {}
+    for project in ordered:
         if project.project_no:
+            if not project.archived:
+                active_owners[project.project_no] = active_owners.get(project.project_no, 0) + 1
             index["project_no"].setdefault(project.project_no, project)
         for value in project.so:
             index["so"].setdefault(value, project)
         for value in project.qte:
             index["qte"].setdefault(value, project)
+    for number, count in active_owners.items():
+        if count > 1:
+            index["project_no"].pop(number, None)
     return index
 
 
 def match_email(email: Email, index: dict[str, dict[str, Project]]) -> tuple[Optional[Project], dict[str, set[str]]]:
+    """SO first, then QTE, then the 020 number (see build_index for when a 020 number matches)."""
     keys = extract_keys(email.subject)
     body_keys = extract_keys(email.body_text)
     for name in ("so", "qte", "project_no"):
         keys[name] |= body_keys[name]
-    for project_no in sorted(keys["project_no"]):
-        if project_no in index["project_no"]:
-            return index["project_no"][project_no], keys
     for so in sorted(keys["so"]):
         if so in index["so"]:
             return index["so"][so], keys
     for qte in sorted(keys["qte"]):
         if qte in index["qte"]:
             return index["qte"][qte], keys
+    for project_no in sorted(keys["project_no"]):
+        if project_no in index["project_no"]:
+            return index["project_no"][project_no], keys
     return None, keys
+
+
+def same_order(keys: dict, taken: dict) -> bool:
+    """Whether numbers (an assignment, a sheet row, a schedule item) name an order that is already taken: an SO or
+    QTE in common. The 020 number only counts when there is no SO or QTE to compare: two orders with the same
+    020 part are two projects."""
+    so, qte = set(keys.get("so") or ()), set(keys.get("qte") or ())
+    if so or qte:
+        return bool(so & set(taken.get("so") or ()) or qte & set(taken.get("qte") or ()))
+    return bool(set(keys.get("project_no") or ()) & set(taken.get("project_no") or ()))
+
+
+def parsed_keys(parsed: dict) -> dict[str, set[str]]:
+    """A pending entry's parsed numbers in extract_keys form."""
+    parsed = parsed or {}
+    return {
+        "so": set(parsed.get("so") or ()),
+        "qte": set(parsed.get("qte") or ()),
+        "project_no": {str(parsed["project_no"])} if parsed.get("project_no") else set(),
+    }
+
+
+def project_numbers(projects: Iterable[Project]) -> dict[str, set[str]]:
+    projects = list(projects)
+    return {
+        "so": {value for p in projects for value in p.so},
+        "qte": {value for p in projects for value in p.qte},
+        "project_no": {p.project_no for p in projects if p.project_no},
+    }
+
+
+def assign_keys(projects: list[Project], vault: str | Path, fixed: dict[str, str] | None = None) -> list[dict]:
+    """Give every project a unique hub_key. fixed: {project folder: key} kept as they are (archived projects).
+    Others get their Sales Order key (Project.key); when two folders would share one, each gets it qualified by
+    its folder ("SO-277011 (Neogenomics)") so no project page ever opens another project. Returns the clashes."""
+    fixed = fixed or {}
+    for project in projects:
+        project.hub_key = fixed.get(str(project.folder), "")
+    reserved = {p.hub_key for p in projects if p.hub_key}
+    groups: dict[str, list[Project]] = {}
+    for project in projects:
+        if not project.hub_key:
+            groups.setdefault(project.key, []).append(project)
+    clashes = []
+    for base, found in groups.items():
+        if len(found) == 1 and base not in reserved:
+            found[0].hub_key = base
+            continue
+        for project in found:
+            rel = relative_folder(vault, project.folder)
+            parts = [part for part in rel.split("/") if part.strip().lower() != base.lower()] or [rel]
+            key = "%s (%s)" % (base, " - ".join(parts))
+            candidate, count = key, 2
+            while candidate in reserved:
+                candidate = "%s %d" % (key, count)
+                count += 1
+            project.hub_key = candidate
+            reserved.add(candidate)
+        clashes.append({"number": base, "folders": sorted(relative_folder(vault, p.folder) for p in found)})
+    return clashes
 
 
 def folder_layout(cfg: dict) -> str:

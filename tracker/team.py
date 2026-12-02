@@ -272,11 +272,18 @@ def publish(cfg: dict, snapshot: dict, archived: dict, today: date) -> dict:
         ensure_pms(cfg)
     except OSError:
         pass
-    outgoing = {request.get("key"): request for request in my_transfers(cfg)["outgoing"] if request.get("state") in ("pending", "imported")}
+    outgoing = {}
+    for request in my_transfers(cfg)["outgoing"]:
+        if request.get("state") in ("pending", "imported"):
+            outgoing[str(request.get("key") or "")] = request
+            if request.get("from_folder"):
+                outgoing["folder:" + str(request["from_folder"]).lower()] = request
     for row in snapshot.get("projects") or []:
-        if row.get("key") in outgoing:
-            row["reassigned_to"] = outgoing[row["key"]].get("to") or ""
-            row["reassign_id"] = outgoing[row["key"]].get("id") if outgoing[row["key"]].get("state") == "pending" else ""
+        # by folder too: requests made before projects were keyed by Sales Order carry the old key
+        request = outgoing.get("folder:" + str(row.get("folder") or "").lower()) or outgoing.get(str(row.get("key") or ""))
+        if request:
+            row["reassigned_to"] = request.get("to") or ""
+            row["reassign_id"] = request.get("id") if request.get("state") == "pending" else ""
     status = build_status(cfg, snapshot, archived, today)
     folder = root / str(member.get("folder") or person_dir_name(who["name"]))
     _write_atomic(folder / "status.json", json.dumps(status, indent=2) + "\n")

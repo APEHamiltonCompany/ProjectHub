@@ -145,44 +145,21 @@ class AutoCreateRunTests(unittest.TestCase):
         self.assertEqual(snap["auto_create"], {"enabled": False, "blocked": ""})
 
 
-class LearnKeysTests(unittest.TestCase):
-    def setUp(self):
-        self.rules = rules_mod.load_rules(RULES)
+class NoAutoMergeTests(unittest.TestCase):
+    """An assignment that only shares the 020 number with a project is another order: never merged into it."""
 
-    def test_learns_so_for_020_only_folder(self):
-        projects = [Project(folder="a", name="Acme_0207001", project_no="0207001")]
-        learned: dict = {}
-        added = tracker_mod.learn_keys(
-            projects, [mail("Project Assignment - Acme | SO-300001 / QTE-400001 | 0207001 | X | L1")], self.rules, learned
-        )
-        self.assertEqual(projects[0].so, ["SO-300001"])
-        self.assertEqual(projects[0].qte, ["QTE-400001"])
-        self.assertEqual(learned, {"0207001": {"so": ["SO-300001"], "qte": ["QTE-400001"]}})
-        self.assertEqual(len(added), 2)
-        fresh = [Project(folder="a", name="Acme_0207001", project_no="0207001")]
-        tracker_mod.apply_learned_keys(fresh, learned)
-        self.assertEqual(fresh[0].so, ["SO-300001"])
+    def test_020_only_match_is_a_merge_candidate_not_a_merge(self):
+        acme = Project(folder="a", name="Acme_0207001", project_no="0207001")
+        parsed = {"customer": "Acme", "so": ["SO-300001"], "qte": [], "project_no": "0207001"}
+        self.assertEqual(tracker_mod.merge_candidates(parsed, [acme]), [acme])
+        self.assertEqual(acme.so, [])
 
-    def test_shared_020_and_owned_numbers_teach_nothing(self):
-        projects = [
-            Project(folder="a", name="A_0207054", project_no="0207054"),
-            Project(folder="b", name="B_0207054", project_no="0207054"),
-            Project(folder="c", name="C_0207002", project_no="0207002"),
-            Project(folder="d", name="D SO-300009", so=["SO-300009"]),
-        ]
-        learned: dict = {}
-        tracker_mod.learn_keys(
-            projects,
-            [
-                mail("Project Assignment - A | SO-300005 | 0207054 | X | L1"),
-                mail("Project Assignment - C | SO-300009 | 0207002 | X | L1", message_id="m2"),
-                mail("RE: Project Assignment - C | SO-300010 | 0207002 | X | L1", message_id="m3"),
-            ],
-            self.rules,
-            learned,
-        )
-        self.assertEqual(learned, {})
-        self.assertEqual([p.so for p in projects[:3]], [[], [], []])
+    def test_shared_order_or_archived_is_no_candidate(self):
+        same = Project(folder="a", name="A SO-300001", project_no="0207001", so=["SO-300001"])
+        old = Project(folder="b", name="B_0207001", project_no="0207001", archived=True)
+        parsed = {"so": ["SO-300001"], "qte": [], "project_no": "0207001"}
+        self.assertEqual(tracker_mod.merge_candidates(parsed, [same, old]), [])
+        self.assertEqual(tracker_mod.merge_candidates({"so": ["SO-300002"], "project_no": ""}, [same]), [])
 
     def test_number_conflicts(self):
         projects = [
@@ -221,14 +198,14 @@ class ImporterPreviewTests(unittest.TestCase):
         ]
         sheet = [{"keys": {"so": ["SO-500006"], "qte": [], "project_no": []}, "tab": "Completed", "status": "13 - Closed"}]
         rows = self.preview(emails, sheet)
-        self.assertEqual(sorted(rows), ["0208001", "0208006", "SO-500003"])
-        acme = rows["0208001"]
+        self.assertEqual(sorted(rows), ["SO-500001", "SO-500003", "SO-500006"])
+        acme = rows["SO-500001"]
         self.assertEqual(acme["so"], ["SO-500001", "SO-500002"])
         self.assertEqual(acme["triggers"]["assignment"], "2026-11-02")
         self.assertEqual(acme["stage"], "Pre-Fabrication")
         self.assertTrue(acme["checked"])
-        self.assertTrue(rows["0208006"]["completed"])
-        self.assertFalse(rows["0208006"]["checked"])
+        self.assertTrue(rows["SO-500006"]["completed"])
+        self.assertFalse(rows["SO-500006"]["checked"])
         self.assertTrue(rows["SO-500003"]["folder_exists"])
         self.assertFalse(rows["SO-500003"]["checked"])
 
@@ -340,7 +317,7 @@ class HubRolloutTests(unittest.TestCase):
             data = self.wait_import()
             self.assertEqual(data["error"], "")
             self.assertEqual(headers.call_args[0][1:3], (400, True))
-            self.assertEqual([row["key"] for row in data["rows"]], ["0208004"])
+            self.assertEqual([row["key"] for row in data["rows"]], ["SO-100004"])
             self.assertNotIn("entry_id", data["rows"][0])
             self.assertEqual(self.post("/api/import/create", {"ids": ["d1"]}).status_code, 200)
             data = self.wait_import()

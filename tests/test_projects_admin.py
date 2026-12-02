@@ -169,7 +169,7 @@ class ProjectsAdminTests(unittest.TestCase):
         folder = Path(payload["folder"])
         self.assertTrue(folder.is_dir())
         self.assertTrue((folder / (folder.name + ".md")).is_file())
-        self.assertEqual(payload["key"], folder.name.split()[-1])
+        self.assertEqual(payload["key"], next(part for part in folder.name.split() if part.startswith("QTE-")))
         self.assertEqual(payload["key_url"], "/p/" + payload["key"])
         self.assertEqual(self.state()["pending"][message_id]["status"], "created")
         self.assertEqual(len(self.runs), 1)
