@@ -99,14 +99,14 @@
               {% if task.override_note %}<div class="small muted">{{ task.override_note }}</div>{% endif %}
               {% if task.kind == "manual" %}{{ macros.manual_actions(task) }}{{ macros.manual_edit(task) }}{% endif %}
             </div>
-            <div class="task-launch">{% if task.launch %}<button type="button" class="btn small launch-btn" data-action="task-launch" data-key="{{ project.key }}" data-task-id="{{ task.id }}" title="{{ task.launch_title or task.launch }}">{% if task.launch_kind == "template" %}&#128196;{% else %}&#9654;{% endif %} {{ task.launch_label }}</button>{% endif %}{{ macros.track_btn(task) }}</div>
+            <div class="task-launch">{% if task.launch %}<button type="button" class="btn small launch-btn" data-action="task-launch" data-key="{{ project.key }}" data-task-id="{{ task.id }}" title="{{ task.launch_title or task.launch }}">{% if task.launch_kind == "template" %}<i class="fa-regular fa-file-lines" aria-hidden="true"></i>{% else %}<i class="fa-solid fa-play" aria-hidden="true"></i>{% endif %} {{ task.launch_label }}</button>{% endif %}{{ macros.track_btn(task) }}</div>
             <div class="task-meta">
               <span class="nowrap">{{ task.due or "" }}{% if task.override_due %}<span class="small muted"> (override)</span>{% elif task.milestone and task.due_source and task.due %}<span class="small muted" title="Where this date came from"> ({{ task.due_label or task.due_source }})</span>{% elif task.due_label %}<span class="small muted"> ({{ task.due_label }})</span>{% endif %}</span>
               {{ macros.status_pill(task.status) }}
             </div>
             {% if task.mark == " " and task.id %}
             <div class="due-adjust">
-              <button type="button" class="btn small ghost" data-action="due-toggle">&#8943; adjust</button>
+              <button type="button" class="btn small ghost" data-action="due-toggle"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i> adjust</button>
               <div class="due-controls" hidden>
                 <input type="date" class="due-input" data-task-id="{{ task.id }}" value="{{ task.override_due or '' }}" aria-label="Override date">
                 <input type="text" class="due-note" data-task-id="{{ task.id }}" value="{{ task.override_note }}" placeholder="blocked: ..." aria-label="Override note">

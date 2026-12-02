@@ -2067,8 +2067,8 @@
     if (!el || !window.Plotly || !rows || !rows.length) { return; }
     opts = opts || {};
     var colors = {
-      overdue: cssVar("--st-overdue"),
-      "due-soon": cssVar("--st-due-soon"),
+      overdue: cssVar("--bad-fill"),
+      "due-soon": cssVar("--warn-fill"),
       upcoming: cssVar("--st-upcoming"),
       done: cssVar("--st-done"),
       "not-needed": cssVar("--st-not-needed"),
@@ -2119,7 +2119,7 @@
       margin: { l: 10, r: 20, t: 44, b: 40 },
       paper_bgcolor: "rgba(0,0,0,0)",
       plot_bgcolor: "rgba(0,0,0,0)",
-      font: { color: cssVar("--text"), family: '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif', size: 12 },
+      font: { color: cssVar("--text"), family: cssVar("--ham-font-body") || '"Segoe UI", system-ui, sans-serif', size: 12 },
       legend: { orientation: "h", yanchor: "bottom", y: 1.02, x: 0 },
       xaxis: { type: "date", showgrid: true, gridcolor: cssVar("--line"), zeroline: false },
       yaxis: { autorange: "reversed", tickfont: { size: 11 }, automargin: true },

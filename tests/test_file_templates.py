@@ -274,7 +274,7 @@ class FileTemplateTests(unittest.TestCase):
     def test_rules_template_renders_template_button(self):
         page = self.page()
         self.assertIn('data-action="task-launch"', page)
-        self.assertIn("&#128196;", page)
+        self.assertIn("fa-file-lines", page)
         self.assertIn("PartsRequest", page)
         self.assertIn("%s \u2192 PartsRequest {ident}.xlsx" % self.source, page)
 

@@ -6,6 +6,8 @@
 <meta name="hub-token" content="{{ token }}">
 <title>{% block title %}Project Hub{% endblock %}</title>
 <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='brand/hamilton-tokens.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='brand/fontawesome/css/all.min.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='hub.css') }}">
 {% block head %}{% endblock %}
 <script src="{{ url_for('static', filename='hub.js') }}" defer></script>
@@ -13,14 +15,14 @@
 <body data-today="{{ today.isoformat() }}" data-due-soon="{{ due_soon_days }}" data-zoom="{{ ui.zoom }}" data-generated="{{ generated }}" data-auto-reload="{{ '1' if auto_reload_pages else '0' }}" class="{% if ui.fit %}fit-board{% endif %}">
 <div class="app">
   <aside class="sidebar">
-    <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">PH</span><span class="brand-text">Project Hub</span></a>
+    <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">HAMILTON</span><span class="brand-text">Project Hub</span></a>
     <nav class="nav">
-      <a class="nav-item{% if request.endpoint == 'dashboard' %} active{% endif %}" href="{{ url_for('dashboard') }}">Dashboard</a>
-      <a class="nav-item{% if request.endpoint == 'projects_page' %} active{% endif %}" href="{{ url_for('projects_page') }}">Projects</a>
-      <a class="nav-item{% if request.endpoint == 'timesheet_page' %} active{% endif %}" href="{{ url_for('timesheet_page') }}">Timesheet</a>
-      <a class="nav-item{% if request.endpoint == 'monday_page' %} active{% endif %}" href="{{ url_for('monday_page') }}">Monday update</a>
-      {% if team_nav %}<a class="nav-item{% if request.endpoint == 'team_page' %} active{% endif %}" href="{{ url_for('team_page') }}">Team</a>{% endif %}
-      <a class="nav-item{% if request.endpoint == 'settings_page' %} active{% endif %}" href="{{ url_for('settings_page') }}">Settings</a>
+      <a class="nav-item{% if request.endpoint == 'dashboard' %} active{% endif %}" href="{{ url_for('dashboard') }}"><i class="fa-solid fa-house" aria-hidden="true"></i>Dashboard</a>
+      <a class="nav-item{% if request.endpoint == 'projects_page' %} active{% endif %}" href="{{ url_for('projects_page') }}"><i class="fa-regular fa-folder-open" aria-hidden="true"></i>Projects</a>
+      <a class="nav-item{% if request.endpoint == 'timesheet_page' %} active{% endif %}" href="{{ url_for('timesheet_page') }}"><i class="fa-regular fa-clock" aria-hidden="true"></i>Timesheet</a>
+      <a class="nav-item{% if request.endpoint == 'monday_page' %} active{% endif %}" href="{{ url_for('monday_page') }}"><i class="fa-regular fa-calendar-days" aria-hidden="true"></i>Monday update</a>
+      {% if team_nav %}<a class="nav-item{% if request.endpoint == 'team_page' %} active{% endif %}" href="{{ url_for('team_page') }}"><i class="fa-solid fa-users" aria-hidden="true"></i>Team</a>{% endif %}
+      <a class="nav-item{% if request.endpoint == 'settings_page' %} active{% endif %}" href="{{ url_for('settings_page') }}"><i class="fa-solid fa-gear" aria-hidden="true"></i>Settings</a>
     </nav>
     <div class="side-label">Projects</div>
     <ul class="side-projects">
@@ -42,7 +44,7 @@
       {% endif %}
       {% if backup_line.text %}<a class="side-backup side-backup-{{ backup_line.level }}" href="{{ url_for('settings_page') }}#backup" title="{{ backup_line.reason or 'Backup vault' }}">{{ backup_line.text }}</a>{% endif %}
       <div class="side-refresh">
-        <button id="refresh-now" type="button" class="btn">Refresh now</button>
+        <button id="refresh-now" type="button" class="btn small">Refresh now</button>
         <span id="refresh-state" class="side-refresh-state" data-running="{{ '1' if running else '0' }}">Last refresh: {{ generated or "never" }}</span>
       </div>
     </div>
@@ -63,7 +65,7 @@
         <button type="button" class="btn small{% if ui.fit %} active{% endif %}" id="fit-toggle" aria-pressed="{{ 'true' if ui.fit else 'false' }}">Fit columns</button>
         <button type="button" class="btn small{% if ui.show_archived %} active{% endif %}" id="archived-toggle" aria-pressed="{{ 'true' if ui.show_archived else 'false' }}">Show archived{% if archived_count %} ({{ archived_count }}){% endif %}</button>
         {% endif %}
-        <button type="button" class="btn primary" id="new-task-open">+ New task</button>
+        <button type="button" class="btn primary" id="new-task-open"><i class="fa-solid fa-plus" aria-hidden="true"></i>New task</button>
       </div>
     </header>
     <main class="content" style="zoom: {{ ui.zoom / 100 }}">
@@ -78,7 +80,7 @@
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="new-task-title">
     <div class="modal-head">
       <h2 id="new-task-title">New task</h2>
-      <button type="button" class="icon-btn" id="new-task-close" aria-label="Close">&times;</button>
+      <button type="button" class="icon-btn" id="new-task-close" aria-label="Close"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
     </div>
     <label class="field"><span>Description</span><input type="text" id="nt-desc" maxlength="300" placeholder="What needs doing?"></label>
     <label class="field"><span>Category</span>

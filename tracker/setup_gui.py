@@ -347,6 +347,8 @@ def run_ui() -> None:
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
 
+    from tracker import hamilton_tk_theme as ham
+
     base, existing = load_base()
     form = form_from_config(base)
 
@@ -354,12 +356,14 @@ def run_ui() -> None:
     root.title("ProjectHub Setup")
     root.geometry("820x760")
     root.minsize(700, 500)
+    ham.apply_theme(root)
+    ham.header_bar(root, "ProjectHub setup", "HAMILTON").pack(fill="x")
 
     outer = ttk.Frame(root)
     outer.pack(fill="both", expand=True)
-    canvas = tk.Canvas(outer, highlightthickness=0)
+    canvas = tk.Canvas(outer, highlightthickness=0, background=ham.C["bg"])
     scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-    body = ttk.Frame(canvas, padding=12)
+    body = ttk.Frame(canvas, padding=(20, 12))
     body.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
     window = canvas.create_window((0, 0), window=body, anchor="nw")
     canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
@@ -375,8 +379,7 @@ def run_ui() -> None:
         "Editing your existing tracker/config.yaml." if existing
         else "No tracker/config.yaml yet: starting from config.example.yaml."
     )
-    ttk.Label(body, text="ProjectHub setup", font=("Segoe UI", 14, "bold")).pack(anchor="w")
-    ttk.Label(body, text=intro, foreground="gray").pack(anchor="w", pady=(0, 8))
+    ttk.Label(body, text=intro, style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
 
     def section(title: str, parent=None) -> ttk.LabelFrame:
         frame = ttk.LabelFrame(parent or body, text=title, padding=10)
@@ -385,7 +388,7 @@ def run_ui() -> None:
         return frame
 
     def hint(frame, row: int, text: str) -> None:
-        ttk.Label(frame, text=text, foreground="gray", wraplength=640, justify="left").grid(
+        ttk.Label(frame, text=text, style="Helper.TLabel", wraplength=640, justify="left").grid(
             row=row, column=1, columnspan=2, sticky="w", pady=(0, 6)
         )
 
@@ -394,7 +397,7 @@ def run_ui() -> None:
         ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8))
         ttk.Entry(frame, textvariable=variables[key]).grid(row=row, column=1, sticky="ew")
         if browse:
-            ttk.Button(frame, text="Browse...", command=lambda: pick(key, browse)).grid(row=row, column=2, padx=(6, 0))
+            ttk.Button(frame, text="BROWSE...", command=lambda: pick(key, browse)).grid(row=row, column=2, padx=(6, 0))
         if help_text:
             hint(frame, row + 1, help_text)
         return row + 2
@@ -476,6 +479,7 @@ def run_ui() -> None:
     mail = section("3. Email sources")
     ttk.Label(mail, text="Saved-email folders").grid(row=0, column=0, sticky="nw", padx=(0, 8))
     email_list = tk.Listbox(mail, height=4)
+    ham.style_text(email_list)
     email_list.grid(row=0, column=1, sticky="ew")
     for item in form["eml_folders"]:
         email_list.insert("end", item)
@@ -491,8 +495,8 @@ def run_ui() -> None:
         for index in reversed(email_list.curselection()):
             email_list.delete(index)
 
-    ttk.Button(buttons, text="Add...", command=add_email_folder).pack(fill="x")
-    ttk.Button(buttons, text="Remove", command=remove_email_folder).pack(fill="x", pady=(4, 0))
+    ttk.Button(buttons, text="ADD...", command=add_email_folder).pack(fill="x")
+    ttk.Button(buttons, text="REMOVE", style="Ghost.TButton", command=remove_email_folder).pack(fill="x", pady=(4, 0))
     hint(mail, 1, "Optional. Folders searched for saved .eml/.msg files (e.g. emails dragged out of Outlook).")
     row = check(mail, 2, "scan_project_folders", "Also search the project folders for saved emails")
     row = check(
@@ -571,14 +575,15 @@ def run_ui() -> None:
     )
     ttk.Label(vault_backup, text="Extra folders").grid(row=row, column=0, sticky="nw", padx=(0, 8))
     backup_folders = tk.Text(vault_backup, height=3, width=60)
+    ham.style_text(backup_folders)
     backup_folders.insert("1.0", form["backup_folders"])
     backup_folders.grid(row=row, column=1, sticky="ew")
     texts["backup_folders"] = backup_folders
     hint(vault_backup, row + 1, "One per line:  R:/APE_AE/TEMPLATES => E:/APE_AE_RDrive/TEMPLATES")
 
-    toggle_text = tk.StringVar(value="Show advanced settings")
+    toggle_text = tk.StringVar(value="SHOW ADVANCED SETTINGS")
     advanced_holder = ttk.Frame(body)
-    toggle = ttk.Button(body, textvariable=toggle_text)
+    toggle = ttk.Button(body, textvariable=toggle_text, style="Ghost.TButton")
     toggle.pack(anchor="w", pady=(6, 0))
     advanced_holder.pack(fill="x")
     advanced = ttk.LabelFrame(advanced_holder, text="Advanced", padding=10)
@@ -587,10 +592,10 @@ def run_ui() -> None:
     def toggle_advanced() -> None:
         if advanced.winfo_ismapped():
             advanced.pack_forget()
-            toggle_text.set("Show advanced settings")
+            toggle_text.set("SHOW ADVANCED SETTINGS")
         else:
             advanced.pack(fill="x", pady=6)
-            toggle_text.set("Hide advanced settings")
+            toggle_text.set("HIDE ADVANCED SETTINGS")
 
     toggle.configure(command=toggle_advanced)
     row = entry(advanced, 0, "exclude_folders", "Excluded folders", "Comma-separated vault subfolders that are not projects.")
@@ -601,12 +606,15 @@ def run_ui() -> None:
     row = check(advanced, row, "install_dashboard_note", "Copy Dashboard.md into the vault (Obsidian users)")
     ttk.Label(advanced, text="Holidays").grid(row=row, column=0, sticky="nw", padx=(0, 8))
     holidays = tk.Text(advanced, height=6, width=20)
+    ham.style_text(holidays)
     holidays.insert("1.0", form["holidays"])
     holidays.grid(row=row, column=1, sticky="w")
     texts["holidays"] = holidays
     hint(advanced, row + 1, "One YYYY-MM-DD date per line. Skipped when counting business-day deadlines.")
 
-    log = tk.Text(body, height=12, wrap="word", state="disabled", background="#f7f7f7")
+    log = tk.Text(body, height=12, wrap="word", state="disabled")
+    ham.style_text(log, mono=True)
+    log.configure(background=ham.C["surface"])
 
     def write_log(text: str) -> None:
         log.configure(state="normal")
@@ -680,9 +688,10 @@ def run_ui() -> None:
 
     actions = ttk.Frame(body)
     actions.pack(fill="x", pady=(10, 6))
-    ttk.Button(actions, text="Save", command=save).pack(side="left")
-    ttk.Button(actions, text="Save and test run", command=test_run).pack(side="left", padx=6)
-    ttk.Button(actions, text="Close", command=root.destroy).pack(side="right")
+    # One primary action per screen, on the right (style guide section 3).
+    ttk.Button(actions, text="CLOSE", style="Ghost.TButton", command=root.destroy).pack(side="left")
+    ttk.Button(actions, text="SAVE AND TEST RUN", style="Primary.TButton", command=test_run).pack(side="right")
+    ttk.Button(actions, text="SAVE", command=save).pack(side="right", padx=6)
     log.pack(fill="both", expand=True)
 
     root.mainloop()
