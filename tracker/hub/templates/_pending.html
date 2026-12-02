@@ -22,6 +22,14 @@
     <button type="button" class="btn primary" data-action="create" data-message-id="{{ entry.message_id }}">Create project</button>
     <button type="button" class="btn" data-action="preview" data-message-id="{{ entry.message_id }}">Preview note</button>
   </div>
+  {% if entry.merge_into %}
+  <div class="row">
+    <span class="small">Same 020 number ({{ parsed.project_no }}) as an existing project. A new order is a new project unless you merge it:</span>
+    {% for target in entry.merge_into %}
+    <button type="button" class="btn" data-action="merge" data-message-id="{{ entry.message_id }}" data-key="{{ target.key }}">Merge into {% if target.customer %}{{ target.customer }} &middot; {% endif %}{{ target.name }}</button>
+    {% endfor %}
+  </div>
+  {% endif %}
   {{ file_choice_selects(file_groups, parsed.level) }}
   <div class="row">
     <select class="link-select" data-message-id="{{ entry.message_id }}" aria-label="Existing folder">

@@ -300,10 +300,10 @@ def set_manual_stage(note_path: str | Path, stage: str, source: str = "") -> Non
     notes.write_text(note_path, notes.dump_frontmatter(data) + body, newline, bom, encoding)
 
 
-def id_prefix_for(project_no: str, key: str) -> str:
-    """The task-id prefix a project gets by default (see tracker.task_prefix)."""
-    if project_no:
-        return "p" + project_no
+def id_prefix_for(key: str) -> str:
+    """The task-id prefix a project gets by default (see tracker.task_prefix): from its Sales Order key
+    ("SO-299992" -> "pso299992"), never from the 020 number, which other orders share. Notes made before this
+    keep their old "p0207353" ids through the id_prefix frontmatter value."""
     slug = re.sub(r"[^a-z0-9]", "", str(key or "").lower())
     return "p" + (slug or "project")
 

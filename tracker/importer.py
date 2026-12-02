@@ -15,12 +15,15 @@ COMPLETION = "Completion"
 
 
 def _numbers(row: dict) -> set[str]:
-    return set(row["so"]) | set(row["qte"]) | ({row["project_no"]} if row["project_no"] else set())
+    """Numbers that identify one order: its SO/QTE numbers; the 020 number only when there is neither (the same
+    020 part is reused across orders, so it never joins two assignments into one project)."""
+    orders = set(row.get("so") or []) | set(row.get("qte") or [])
+    return orders or ({row["project_no"]} if row.get("project_no") else set())
 
 
 def _key(parsed: dict) -> str:
     so, qte = list(parsed.get("so") or []), list(parsed.get("qte") or [])
-    return parsed.get("project_no") or (so[0] if so else "") or (qte[0] if qte else "")
+    return (sorted(so)[0] if so else "") or (sorted(qte)[0] if qte else "") or parsed.get("project_no") or ""
 
 
 def build_preview(
@@ -31,7 +34,7 @@ def build_preview(
     exists start unticked."""
     from .tracker import furthest_stage
 
-    index = matcher.build_index(projects)
+    taken = matcher.project_numbers(projects)
     me = cfg.get("me") or {}
     layout = matcher.folder_layout(cfg)
     vault = Path(cfg.get("vault") or "")
@@ -46,12 +49,12 @@ def build_preview(
             continue
         if matcher.addressed_to_me(email.to, me) is False:
             continue
-        if matcher.match_email(email, index)[0] is not None:
-            continue
         parsed = matcher.parse_assignment_subject(email.subject)
         if not _key(parsed):
             continue
-        numbers = set(parsed["so"]) | set(parsed["qte"]) | ({parsed["project_no"]} if parsed.get("project_no") else set())
+        if matcher.same_order(matcher.parsed_keys(parsed), taken):
+            continue
+        numbers = _numbers(parsed)
         row = next((by_number[n] for n in sorted(numbers) if n in by_number), None)
         if row is None:
             row = {
@@ -81,7 +84,9 @@ def build_preview(
         if not trigger:
             continue
         keys = matcher.extract_keys(email.subject)
-        found = next((by_number[n] for n in sorted(keys["project_no"] | keys["so"] | keys["qte"]) if n in by_number), None)
+        found = next((by_number[n] for n in sorted(keys["so"] | keys["qte"]) if n in by_number), None)
+        if found is None and not (keys["so"] | keys["qte"]):
+            found = next((by_number[n] for n in sorted(keys["project_no"]) if n in by_number), None)
         if found is None:
             continue
         day = email.date.astimezone().date().isoformat()

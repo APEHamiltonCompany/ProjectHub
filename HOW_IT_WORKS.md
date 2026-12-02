@@ -124,6 +124,15 @@ A separate `ProjectTracker` scheduled task (`install_schedule.ps1`) runs the tra
 
 Opening `/p/<key>` for a project folder that is not in the snapshot yet shows a "loading" page and triggers a run.
 
+### Project keys (Sales Order first)
+
+Every project has a key: the `/p/<key>` address, the key under which `state.json` keeps its trigger dates, schedule links and your links, and the base of its task ids. The key is the **Sales Order**, never the 020 number, because one 020 part is reused across customers and orders (Veracyte SO-299992 and Hamilton Japan SO-294254 are both 0207353). Order: the first SO in the folder name, then the note's `so:`, then the QTE the same way, then the 020 number (old folders named only by it), then the folder name (`models.base_key`). When two folders would still get one key, each gets it qualified by its folder (`0207270 (Quest_0207270)`) and the clash is listed under "Numbers used by more than one folder" (`matcher.assign_keys`). Archived projects keep the key they had.
+
+- **Matching:** emails match by SO, then QTE, then 020 (`matcher.match_email`). A 020 number shared by several active projects matches none of them; an active project wins over an archived one. A tracker sheet row whose 020 number is shared needs a matching SO/QTE (`ape_sheet.match`).
+- **No automatic merging:** an assignment whose SO/QTE is new is a new project, even when its 020 number (and customer) match an existing one. It goes to the pending list (automatic creation skips it), where the banner offers **Merge into <project>** next to **Create project**; merging adds its SO/QTE to that project through the same path as **Add SO** (`/api/pending/merge`).
+- **Task ids:** a new project's ids start with its SO (`pso299992-...`). A note that already has ids keeps them: the prefix is pinned in `id_prefix:` when it differs from the default. When two notes share a prefix, the first folder keeps it and the others get their own, rewritten in the note after a backup under `backups/<time>_task_id_prefix` (`tracker.settle_id_prefixes`).
+- **One-time switch:** the first run after the change backs up `state.json` (`backups/<time>_sales_order_keys`), moves the per-project data to the new keys and records `key_migration` (old key -> new key) in `state.json`. Old `/p/<020>` links redirect; an old key that several projects shared shows a "Which project?" page.
+
 ## 6. What happens on the 2nd, 3rd, ... launch
 
 The hub itself is stateless between launches. Everything it needs is on disk, so it starts faster and shows data at once.
@@ -155,6 +164,7 @@ click / change  ->  hub.js handler  ->  fetch POST /api/...  (JSON + X-Hub-Token
 | **Stage** dropdown (project page) | `POST /api/projects/stage` sets a manual stage that wins over email-derived stages. "Follow emails" undoes it. |
 | **Classify** dropdown on an unmatched email | `POST /api/classify` stores an override in `state.json`, applied on the next refresh. |
 | **Existing folder** dropdown / Create project (pending assignment) | `/api/pending/link`, `/api/pending/create`, `/api/projects/create` create or link a project folder and note, then rerun the tracker. |
+| **Merge into <project>** (pending assignment with the 020 number of an active project) | `/api/pending/merge` adds the assignment's SO/QTE numbers to that project's note (renaming the folder like **Add SO**), marks the assignment linked and reruns the tracker. Never done automatically. |
 | **Due date edit** | `POST /api/due_override`; kept in `state.json` and re-applied on every run. |
 | **+ New task**, edit, archive, delete | `/api/tasks/*` edit `My Tasks.md` or a project note. |
 | **Launch buttons** (open folder, template, link) | `/api/open`, `/api/task/launch`, `/api/projects/files/open` run on the machine (open a file or URL, copy a template with name tokens filled in). |

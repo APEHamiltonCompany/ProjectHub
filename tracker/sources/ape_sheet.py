@@ -809,14 +809,19 @@ def match(rows: list[dict], projects: list, my_initials: str = "") -> dict[str, 
         for value in keys.get("qte") or ():
             by_qte.setdefault(value, []).append(row)
     result: dict[str, dict] = {}
+    sharing: dict[str, int] = {}
+    for project in projects or ():
+        if project.project_no and not getattr(project, "archived", False):
+            sharing[project.project_no] = sharing.get(project.project_no, 0) + 1
     for project in projects or ():
         candidates: list[dict] = []
         orders = set(project.so or ()) | set(project.qte or ())
         if project.project_no:
+            shared = sharing.get(project.project_no, 0) > 1
             for row in by_no.get(project.project_no) or ():
                 keys = row.get("keys") or {}
                 row_orders = set(keys.get("so") or ()) | set(keys.get("qte") or ())
-                if not orders or not row_orders or orders & row_orders:
+                if orders & row_orders or (not shared and (not orders or not row_orders)):
                     candidates.append(row)
         for value in project.so or ():
             candidates.extend(by_so.get(value) or ())
@@ -884,7 +889,8 @@ def _pending_keys(pending: dict) -> dict[str, set[str]]:
 
 
 def _overlaps(keys: dict[str, set[str]], taken: dict[str, set[str]]) -> bool:
-    return any(keys[name] & taken[name] for name in ("so", "qte", "project_no"))
+    """Same order (an SO or QTE in common; the 020 number only when there is neither): see matcher.same_order."""
+    return matcher.same_order(keys, taken)
 
 
 def _level(value: str) -> str:

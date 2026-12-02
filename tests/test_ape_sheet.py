@@ -423,7 +423,7 @@ class ApeSheetTests(unittest.TestCase):
             [project],
             {},
             {},
-            {"0207001": {"ship_date": "2026-12-20"}},
+            {"SO-111111": {"ship_date": "2026-12-20"}},
             {},
             [],
             "gen",

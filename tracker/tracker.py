@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from datetime import date, datetime
@@ -54,8 +55,94 @@ def yaml_list(values: list[str]) -> str:
 
 
 def task_prefix(project: Project) -> str:
-    """Task ids start with this. id_prefix (frontmatter) keeps the ids stable when an SO is added to a QTE project."""
-    return project.id_prefix or projects_mod.id_prefix_for(project.project_no, project.key)
+    """Task ids start with this. id_prefix (frontmatter) keeps the ids stable when the key changes."""
+    return project.id_prefix or projects_mod.id_prefix_for(project.key)
+
+
+def note_id_prefix(body: str, known: set[str]) -> str:
+    """The prefix of the tracker task ids already in a note ("p0207353" for "🆔 p0207353-time_estimate");
+    "" when the note has none. known: the checklist step and milestone ids."""
+    counts: dict[str, int] = {}
+    for found in notes.ID_RE.finditer(body or ""):
+        prefix, sep, rest = found.group(1).partition("-")
+        if sep and rest in known:
+            counts[prefix] = counts.get(prefix, 0) + 1
+    return max(counts, key=lambda prefix: counts[prefix]) if counts else ""
+
+
+def rewrite_id_prefix(text: str, old: str, new: str) -> str:
+    """Task ids "old-..." become "new-..." (only whole ids after the 🆔 marker)."""
+    pattern = re.compile(re.escape(notes.ID_EMOJI) + r"(\s*)" + re.escape(old) + r"-(?=[A-Za-z0-9_])")
+    return pattern.sub(lambda m: notes.ID_EMOJI + m.group(1) + new + "-", text or "")
+
+
+def known_task_ids(rules: dict) -> set[str]:
+    return {str(m["id"]) for m in rules_mod.milestones(rules)} | {str(s["id"]) for s in rules_mod.workflow_steps(rules)}
+
+
+def settle_id_prefixes(
+    projects: list[Project], rules: dict, frozen: dict, dry_run: bool, backup_dir: Path | None = None
+) -> list[str]:
+    """Task ids never change once a note has them, and no two projects share them.
+    An active project whose note already has tracker ids keeps their prefix: it is written to id_prefix (when it
+    differs from the Sales Order default) so a later key change cannot renumber them. When two projects' notes use
+    the same prefix (two orders of one 020 part, made before projects were keyed by Sales Order), the first folder
+    keeps it and the others get their own default prefix, their ids rewritten in the note (backed up first).
+    Projects with no tracker ids yet use the default; nothing is written for them."""
+    known = known_task_ids(rules)
+    lines: list[str] = []
+    current: dict[int, str] = {}
+    for project in projects:
+        if project.archived or project.key in frozen or not project.note_path or not notes.lp(project.note_path).is_file():
+            continue
+        if project.id_prefix:
+            current[id(project)] = project.id_prefix
+            continue
+        try:
+            body = notes.split_frontmatter(notes.read_text(project.note_path)[0])[2]
+        except (OSError, ValueError):
+            continue
+        prefix = note_id_prefix(body, known)
+        if prefix:
+            current[id(project)] = prefix
+    used = set(current.values())
+    owner: dict[str, Project] = {}
+    for project in projects:
+        prefix = current.get(id(project))
+        if not prefix:
+            continue
+        if prefix not in owner:
+            owner[prefix] = project
+            if not project.id_prefix and prefix != projects_mod.id_prefix_for(project.key):
+                project.id_prefix = prefix
+                if not dry_run:
+                    notes.set_frontmatter(project.note_path, lambda data, value=prefix: data.__setitem__("id_prefix", value))
+                lines.append("task ids kept: %s uses %s" % (project.name, prefix))
+            continue
+        new = projects_mod.id_prefix_for(project.key)
+        candidate, count = new, 2
+        while candidate in used:
+            candidate = "%s%d" % (new, count)
+            count += 1
+        used.add(candidate)
+        lines.append(
+            "task ids separated: %s used %s like %s; now %s" % (project.name, prefix, owner[prefix].name, candidate)
+        )
+        project.id_prefix = candidate
+        if dry_run:
+            continue
+        if backup_dir is not None:
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            target = backup_dir / ("%s_%s" % (re.sub(r"[^A-Za-z0-9_.-]+", "_", project.key), Path(project.note_path).name))
+            notes.lp(target).write_bytes(notes.lp(project.note_path).read_bytes())
+        text, newline, bom, encoding = notes.read_text(project.note_path)
+        data, _raw, body = notes.split_frontmatter(text)
+        data = dict(data) if isinstance(data, dict) else {}
+        data["id_prefix"] = candidate
+        notes.write_text(
+            project.note_path, notes.dump_frontmatter(data) + rewrite_id_prefix(body, prefix, candidate), newline, bom, encoding
+        )
+    return lines
 
 
 def ensure_dashboard_note(cfg: dict, dry_run: bool) -> None:
@@ -108,20 +195,26 @@ def calendar_minutes(email: Email) -> int:
 
 
 def prune_pending(pending: dict, projects: list[Project]) -> dict:
-    numbers = {p.project_no for p in projects if p.project_no}
-    so = {value for p in projects for value in p.so}
-    qte = {value for p in projects for value in p.qte}
-    kept = {}
-    for message_id, entry in pending.items():
-        parsed = entry.get("parsed") or {}
-        if (
-            parsed.get("project_no") in numbers
-            or set(parsed.get("so") or []) & so
-            or set(parsed.get("qte") or []) & qte
-        ):
-            continue
-        kept[message_id] = entry
-    return kept
+    """Drop assignments whose order now has a folder (same SO/QTE; the 020 number alone never counts)."""
+    taken = matcher.project_numbers(projects)
+    return {
+        message_id: entry
+        for message_id, entry in pending.items()
+        if not matcher.same_order(matcher.parsed_keys(entry.get("parsed") or {}), taken)
+    }
+
+
+def merge_candidates(parsed: dict, projects: list[Project]) -> list[Project]:
+    """Active projects with the assignment's 020 number but none of its SO/QTE numbers: the assignment may be
+    another order of the same job. Never merged automatically; the hub offers Merge next to Create."""
+    number = str((parsed or {}).get("project_no") or "")
+    if not number:
+        return []
+    orders = set(parsed.get("so") or ()) | set(parsed.get("qte") or ())
+    return [
+        project for project in projects
+        if not project.archived and project.project_no == number and not (orders & (set(project.so) | set(project.qte)))
+    ]
 
 
 AUTO_CREATED_LIMIT = 200
@@ -137,6 +230,11 @@ def creation_block(cfg: dict, projects: list[Project], previous_count: int) -> s
         return "your name and email are not set, so the To: line cannot be checked"
     if (cfg.get("offline") or {}).get("active"):
         return "working from the backup vault"
+    return scan_doubt(projects, previous_count)
+
+
+def scan_doubt(projects: list[Project], previous_count: int) -> str:
+    """Why this vault scan looks incomplete ("" = it looks fine): far fewer folders than the last run."""
     if previous_count and not projects:
         return "the vault scan found no projects (last run: %d)" % previous_count
     if previous_count >= 5 and len(projects) < previous_count * 0.8:
@@ -181,53 +279,12 @@ def auto_create_project(cfg: dict, entry: dict, dry_run: bool) -> Project | None
     )
 
 
-def apply_learned_keys(projects: list[Project], learned: dict) -> None:
-    for project in projects:
-        extra = learned.get(project.key) or {}
-        for name in ("so", "qte"):
-            values = getattr(project, name)
-            values.extend(value for value in extra.get(name) or [] if value not in values)
-
-
-def learn_keys(projects: list[Project], emails: list[Email], rules: dict, learned: dict) -> list[str]:
-    """Folders named only by their 020 number pick up the SO/QTE numbers of their assignment email, so later
-    emails that quote only the SO still match. A number already used by another folder is never taken, and a
-    020 number shared by several folders teaches nothing."""
-    by_number: dict[str, list[Project]] = {}
-    for project in projects:
-        if project.project_no:
-            by_number.setdefault(project.project_no, []).append(project)
-    owned = {name: {value for p in projects for value in getattr(p, name)} for name in ("so", "qte")}
-    added: list[str] = []
-    for email in sorted(emails, key=lambda e: e.date):
-        if rules_mod.is_reply(email.subject):
-            continue
-        trigger = rules_mod.classify(email.subject, rules)
-        if not trigger or trigger.get("id") != "assignment":
-            continue
-        parsed = matcher.parse_assignment_subject(email.subject)
-        owners = by_number.get(parsed.get("project_no") or "") or []
-        if len(owners) != 1:
-            continue
-        project = owners[0]
-        for name in ("so", "qte"):
-            for value in parsed.get(name) or []:
-                if value in owned[name]:
-                    continue
-                owned[name].add(value)
-                getattr(project, name).append(value)
-                bucket = learned.setdefault(project.key, {})
-                bucket.setdefault(name, []).append(value)
-                added.append("%s: %s" % (project.name, value))
-    return added
-
-
 def number_conflicts(projects: list[Project], vault: str | Path) -> list[dict]:
-    """SO/QTE/020 numbers that more than one folder claims; emails for them go to whichever folder is found first."""
+    """SO/QTE numbers that more than one folder claims; emails for them go to whichever folder is found first.
+    A shared 020 number is normal (one part, several orders) and is not listed."""
     owners: dict[str, list[Project]] = {}
     for project in projects:
-        numbers = set(project.so) | set(project.qte) | ({project.project_no} if project.project_no else set())
-        for number in numbers:
+        for number in set(project.so) | set(project.qte):
             owners.setdefault(number, []).append(project)
     return [
         {"number": number, "folders": sorted(matcher.relative_folder(vault, p.folder) for p in found)}
@@ -261,6 +318,11 @@ def collect_trigger_dates(
     pending = dict(state.get("pending") or {})
     overrides = state.get("email_overrides") or {}
     stored = state.get("projects") or {}
+    waiting: set[str] = set()
+    for entry in pending.values():
+        if (entry.get("status") or "new") == "new":
+            parsed = entry.get("parsed") or {}
+            waiting |= set(parsed.get("so") or ()) | set(parsed.get("qte") or ())
 
     for email in sorted(emails, key=lambda e: e.date):
         keys = matcher.extract_keys(email.subject)
@@ -274,9 +336,10 @@ def collect_trigger_dates(
             continue
         local_date = email.date.astimezone().date()
         reply = rules_mod.is_reply(email.subject)
-        project = subject_project(email.subject, index) or matcher.match_email(email, index)[0]
         forced = rules_mod.trigger_by_id(rules, override) if override else None
         trigger = forced or (None if reply else rules_mod.classify(email.subject, rules))
+        is_assignment = bool(trigger and trigger.get("id") == "assignment" and not reply)
+        project = email_project(email, index, is_assignment, waiting)
 
         if project is None:
             if given_away and (keys["so"] | keys["qte"] | keys["project_no"]) & given_away:
@@ -289,8 +352,12 @@ def collect_trigger_dates(
                 entry = projects_mod.pending_entry(email, parsed, body_parsed, matcher.folder_layout(cfg))
                 existing = pending.get(email.message_id)
                 in_archive = entry_numbers(entry) & (archive_numbers or set())
+                sharing = merge_candidates(parsed, projects)
                 if created is not None and in_archive and (existing is None or existing.get("status") == "new"):
                     out("  not created automatically (already in %s: %s): %s" % (matcher.ARCHIVE_DIR, ", ".join(sorted(in_archive)), email.subject))
+                elif created is not None and sharing and (existing is None or existing.get("status") == "new"):
+                    out("  not created automatically (020 number also used by %s; create or merge in the hub): %s"
+                        % ("; ".join(p.name for p in sharing), email.subject))
                 elif created is not None and (existing is None or existing.get("status") == "new"):
                     project = auto_create_project(cfg, entry, dry_run)
                     if project is not None:
@@ -308,6 +375,8 @@ def collect_trigger_dates(
                         )
                 if project is None and (existing is None or existing.get("status") != "dismissed"):
                     pending[email.message_id] = entry
+                    if (entry.get("status") or "new") == "new":
+                        waiting |= set(parsed.get("so") or ()) | set(parsed.get("qte") or ())
             if project is None:
                 reason = "no matching project" if trigger else "no matching project, no trigger"
                 unmatched.append(unmatched_entry(local_date, email, reason, keys))
@@ -381,13 +450,37 @@ def table_mismatch(rows: list[dict], ids: set[str]) -> set[str]:
 
 
 def subject_project(subject: str, index: dict) -> Project | None:
-    """The project of the first known id in the subject ("Amazon SO-283465 ... (Previously SO-268726)" -> SO-283465)."""
-    found: list[tuple[int, Project]] = []
-    for name, values in matcher.extract_keys(subject).items():
-        for value in values:
-            if value in index[name]:
-                found.append((subject.find(value.split("-")[-1]), index[name][value]))
-    return min(found, key=lambda item: item[0])[1] if found else None
+    """The project of the first known SO/QTE in the subject ("Amazon SO-283465 ... (Previously SO-268726)" ->
+    SO-283465); the 020 number only when no SO/QTE is known (see matcher.build_index)."""
+    keys = matcher.extract_keys(subject)
+    for names in (("so", "qte"), ("project_no",)):
+        found: list[tuple[int, Project]] = []
+        for name in names:
+            for value in keys[name]:
+                if value in index[name]:
+                    found.append((subject.find(value.split("-")[-1]), index[name][value]))
+        if found:
+            return min(found, key=lambda item: item[0])[1]
+    return None
+
+
+def email_project(email: Email, index: dict, assignment: bool, waiting: set[str]) -> Project | None:
+    """The project an email belongs to. A match by the 020 number alone is refused when the subject names an
+    order (SO/QTE) that is a new assignment, or one waiting in the hub: that is another order of the same part,
+    so a new project, never a merge."""
+    project = subject_project(email.subject, index) or matcher.match_email(email, index)[0]
+    if project is None:
+        return None
+    named = matcher.extract_keys(email.subject)
+    orders = named["so"] | named["qte"]
+    if not orders or orders & (set(project.so) | set(project.qte)):
+        return project
+    body = matcher.extract_keys(email.body_text)
+    if (body["so"] | body["qte"]) & (set(project.so) | set(project.qte)):
+        return project
+    if assignment or orders & waiting:
+        return None
+    return project
 
 
 def collect_timelines(
@@ -473,6 +566,104 @@ def merge_timelines(rules: dict, tables: list[dict], pm_name: str = "") -> list[
     return [merged[milestone_id] for milestone_id in order]
 
 
+KEY_SCHEME = 2
+KEYED_STATE = ("projects", "schedule_links", "user_links", "user_links_migrated", "owner_flag_dismissed")
+
+
+def backup_dir_for(cfg: dict, label: str, state_path: Path | None = None) -> Path:
+    """<backup_root>/<timestamp>_<label>. Without backup_root: <repo>/backups, or next to a state file kept
+    outside the repo (a separate data folder)."""
+    default = ROOT / "backups"
+    if state_path is not None and ROOT not in Path(os.path.abspath(str(state_path))).parents:
+        default = Path(state_path).parent / "backups"
+    raw = Path(cfg.get("backup_root") or default)
+    root = raw if raw.is_absolute() else ROOT / raw
+    return root / ("%s_%s" % (datetime.now().strftime("%Y-%m-%d_%H%M%S"), label))
+
+
+def legacy_key(project: Project) -> str:
+    """The key projects had before they were keyed by Sales Order: the 020 number first."""
+    return project.project_no or (sorted(project.so)[0] if project.so else "") or (sorted(project.qte)[0] if project.qte else "") or project.name
+
+
+def key_aliases(projects: list[Project], previous: dict[str, dict]) -> tuple[dict[str, str], list[str]]:
+    """{old key: new key} for active projects whose key changed, and the old keys several projects had (their
+    hub data goes to the first folder, the one the old key used to open)."""
+    by_folder = {str(row.get("folder") or "").lower(): key for key, row in previous.items() if key}
+    fixed = {p.key for p in projects if p.archived}
+    aliases: dict[str, str] = {}
+    shared: list[str] = []
+    for project in projects:
+        if project.archived:
+            continue
+        old = by_folder.get(str(project.folder).lower()) or legacy_key(project)
+        if old == project.key or old in fixed:
+            continue
+        if old in aliases:
+            if old not in shared:
+                shared.append(old)
+            continue
+        aliases[old] = project.key
+    return aliases, shared
+
+
+def migrate_state_keys(state: dict, aliases: dict[str, str]) -> int:
+    """Re-key the hub data stored per project (old key -> new key). Never overwrites data the new key has."""
+    moved = 0
+    for bucket in KEYED_STATE:
+        stored = state.get(bucket)
+        if not isinstance(stored, dict):
+            continue
+        for old, new in aliases.items():
+            if old in stored and new not in stored:
+                stored[new] = stored.pop(old)
+                moved += 1
+    for bucket in ("tick_log", "auto_created"):
+        for entry in state.get(bucket) or []:
+            if isinstance(entry, dict) and entry.get("key") in aliases:
+                entry["key"] = aliases[entry["key"]]
+                moved += 1
+    edits = state.get("timesheet_edits")
+    if isinstance(edits, dict):
+        for composite in list(edits):
+            row_id, sep, day = str(composite).partition("|")
+            if row_id.startswith("key:") and row_id[4:] in aliases:
+                target = "key:%s%s%s" % (aliases[row_id[4:]], sep, day)
+                if target not in edits:
+                    edits[target] = edits.pop(composite)
+                    moved += 1
+    return moved
+
+
+def switch_key_scheme(
+    cfg: dict, state_path: Path, state: dict, projects: list[Project], previous: dict[str, dict]
+) -> list[str]:
+    """Once per hub: projects used to be keyed by their 020 number, now by Sales Order. Moves the hub data stored
+    per project to the new keys (state.json backed up first) and forgets the SO numbers that were "learned" from
+    assignment emails by 020 number (they were written to the notes; the wrong ones are fixed there)."""
+    aliases, shared = key_aliases(projects, previous)
+    if not previous and not state_path.is_file():
+        state["key_scheme"] = KEY_SCHEME  # a new hub: nothing stored under old keys
+        return []
+    folder = backup_dir_for(cfg, "sales_order_keys", state_path)
+    folder.mkdir(parents=True, exist_ok=True)
+    if state_path.is_file():
+        (folder / state_path.name).write_bytes(state_path.read_bytes())
+    moved = migrate_state_keys(state, aliases)
+    state.pop("learned_keys", None)
+    state["key_scheme"] = KEY_SCHEME
+    state["key_migration"] = {
+        "at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "aliases": aliases,
+        "shared_old_keys": shared,
+        "backup": str(folder),
+    }
+    state_mod.save(state_path, state)
+    lines = ["projects are now keyed by Sales Order: %d keys changed, %d hub entries moved (backup: %s)" % (len(aliases), moved, folder)]
+    lines.extend("old key %s was shared by several folders; its hub data stays with the first" % key for key in shared)
+    return lines
+
+
 def previous_projects(path: Path) -> dict[str, dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -502,9 +693,12 @@ def archived_stub(folder: Path, entry: dict) -> Project:
     )
 
 
-def scan_projects(cfg: dict, archived: dict, previous: dict[str, dict]) -> tuple[list[Project], dict[str, dict]]:
-    """Projects in the vault. Archived folders (state archived_projects) are not opened: they come back from the
-    previous snapshot as frozen entries ({key: entry}) so their numbers still match emails and the sheet."""
+def scan_projects(
+    cfg: dict, archived: dict, previous: dict[str, dict]
+) -> tuple[list[Project], dict[str, dict], list[dict]]:
+    """Projects in the vault, with their unique keys (matcher.assign_keys) and the key clashes. Archived folders
+    (state archived_projects) keep their old key and are not opened: they come back from the previous snapshot
+    as frozen entries ({key: entry}) so their numbers still match emails and the sheet."""
     vault = cfg.get("vault") or ""
     by_rel = {
         str(info.get("rel") or "").lower(): key
@@ -513,18 +707,23 @@ def scan_projects(cfg: dict, archived: dict, previous: dict[str, dict]) -> tuple
     }
     projects: list[Project] = []
     frozen: dict[str, dict] = {}
+    fixed: dict[str, str] = {}
     for folder, customer in matcher.project_dirs(vault, cfg.get("exclude_folders") or [], matcher.folder_layout(cfg)):
         key = by_rel.get(matcher.relative_folder(vault, folder).lower())
         entry = previous.get(key) if key else None
         if entry is not None:
             stub = archived_stub(Path(folder), entry)
-            frozen[stub.key] = entry
+            stub.hub_key = key
+            frozen[key] = entry
+            fixed[str(stub.folder)] = key
             projects.append(stub)
             continue
         project = matcher.project_from_folder(folder, customer)
-        project.archived = project.key in archived
+        if key:
+            project.archived = True
+            fixed[str(project.folder)] = key
         projects.append(project)
-    return projects, frozen
+    return projects, frozen, matcher.assign_keys(projects, vault, fixed)
 
 
 def ensure_notes(projects: list[Project], dry_run: bool) -> list[str]:
@@ -1426,17 +1625,22 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             state_mod.save(state_path, stored_state)
     given_away = team.reassigned_numbers(reassigned)
     previous = previous_projects(snapshot_path)
-    projects, frozen = scan_projects(cfg, archived, previous)
+    projects, frozen, clashes = scan_projects(cfg, archived, previous)
     created_notes = ensure_notes(projects, args.dry_run)
     if created_notes:
         out("project notes %s: %d (folders that had no .md note)" % ("that would be created" if args.dry_run else "created", len(created_notes)))
-    learned = {key: dict(value) for key, value in (stored_state.get("learned_keys") or {}).items() if isinstance(value, dict)}
-    apply_learned_keys(projects, learned)
+    if stored_state.get("key_scheme") != KEY_SCHEME and not args.dry_run and not scan_doubt(projects, len(previous)):
+        for line in switch_key_scheme(cfg, state_path, stored_state, projects, previous):
+            out(line)
+    for line in settle_id_prefixes(projects, rules, frozen, args.dry_run, backup_dir_for(cfg, "task_id_prefix", state_path)):
+        out(line)
     emails = collect_all(cfg, since_days=args.since)
     out("projects: %d (%d archived, not read), emails: %d" % (len(projects), len(frozen), len(emails)))
-    for line in learn_keys(projects, emails, rules, learned):
-        out("learned number from assignment email: %s" % line)
     conflicts = number_conflicts(projects, cfg.get("vault") or "")
+    listed = {conflict["number"] for conflict in conflicts}
+    conflicts.extend(clash for clash in clashes if clash["number"] not in listed)
+    for clash in clashes:
+        out("folders that would share the key %s each got their own: %s" % (clash["number"], "; ".join(clash["folders"])))
     for conflict in conflicts:
         out("number used by %d folders: %s (%s)" % (len(conflict["folders"]), conflict["number"], "; ".join(conflict["folders"])))
     index = matcher.build_index(projects)
@@ -1679,7 +1883,6 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
                 "schedule_ticked": schedule_ticked,
                 "user_links_migrated": migrated_links,
                 "last_run": generated,
-                "learned_keys": learned,
                 "auto_created": (list(stored_state.get("auto_created") or []) + list(created or []))[-AUTO_CREATED_LIMIT:],
             }
         )

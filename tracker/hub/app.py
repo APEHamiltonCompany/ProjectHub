@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import yaml
-from flask import Flask, abort, g, jsonify, render_template, request, send_file, url_for
+from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, url_for
 from markupsafe import Markup, escape
 
 from tracker import backup as backup_mod
@@ -29,9 +29,11 @@ from tracker import settings as settings_mod
 from tracker import state as state_mod
 from tracker import support_email as support_mod
 from tracker import team as team_mod
+from tracker import tracker as tracker_mod
 from tracker.hub import tasks as tasks_mod
 from tracker.hub import timesheet as timesheet_mod
 from tracker.hub.note_cache import NoteCache
+from tracker.models import base_key
 from tracker.hub import winfocus
 from tracker.sources import ape_sheet, outlook_com
 
@@ -233,12 +235,9 @@ def _task_title(line: str) -> str:
 
 
 def _key_for_folder(folder: str) -> str:
+    """The key a folder gets from its name alone (Sales Order first, see models.base_key)."""
     name = Path(folder).name
-    keys = matcher.extract_keys(name)
-    for bucket in ("project_no", "so", "qte"):
-        if keys[bucket]:
-            return sorted(keys[bucket])[0]
-    return name
+    return base_key(name, [], [], min(matcher.extract_keys(name)["project_no"], default=""))
 
 
 def _toast_script() -> str:
@@ -1154,8 +1153,9 @@ def create_app(
         ]
 
     def vault_folder_for(entry: dict) -> str:
-        parsed = entry.get("parsed") or {}
-        wanted = {str(value) for value in [parsed.get("project_no")] + list(parsed.get("so") or []) + list(parsed.get("qte") or []) if value}
+        wanted = matcher.parsed_keys(entry.get("parsed") or {})
+        if not any(wanted.values()):
+            return ""
         suggested = {
             str(name).strip().lower()
             for name in (entry.get("suggested_folder"), projects_mod.suggested_folder(cfg, entry))
@@ -1164,7 +1164,7 @@ def create_app(
         for folder in vault_dirs():
             if rel_folder(folder).lower() in suggested:
                 return str(folder)
-            if _key_for_folder(folder.name) in wanted:
+            if matcher.same_order(wanted, matcher.extract_keys(folder.name)):
                 return str(folder)
         return ""
 
@@ -1174,10 +1174,26 @@ def create_app(
                 return str(folder)
         return ""
 
+    def merge_choices(entry: dict) -> list[dict]:
+        """Active projects with the assignment's 020 number but none of its SO/QTE numbers (tracker.merge_candidates):
+        maybe another order of the same job. Offered as "Merge into", never done automatically."""
+        parsed = entry.get("parsed") or {}
+        number = str(parsed.get("project_no") or "")
+        if not number:
+            return []
+        orders = set(parsed.get("so") or ()) | set(parsed.get("qte") or ())
+        return [
+            {"key": row.get("key"), "name": row.get("name") or row.get("key"), "customer": row.get("customer") or ""}
+            for row in snapshot().get("projects") or []
+            if not row.get("archived")
+            and str(row.get("project_no") or "") == number
+            and not orders & (set(row.get("so") or ()) | set(row.get("qte") or ()))
+        ]
+
     def pending_new() -> list[dict]:
         state = state_mod.load(state_path)
         rows = [
-            dict(entry, suggested_folder=projects_mod.suggested_folder(cfg, entry))
+            dict(entry, suggested_folder=projects_mod.suggested_folder(cfg, entry), merge_into=merge_choices(entry))
             for entry in (state.get("pending") or {}).values()
             if (entry.get("status") or "new") == "new"
         ]
@@ -1840,6 +1856,18 @@ def create_app(
     def project_page(key: str):
         project = project_by_key(key)
         if project is None:
+            # links saved before projects were keyed by Sales Order ("/p/0207353")
+            migration = state_mod.load(state_path).get("key_migration") or {}
+            if key in (migration.get("shared_old_keys") or []):
+                choices = [
+                    row for row in snapshot().get("projects") or []
+                    if not row.get("archived") and key in [row.get("project_no")] + list(row.get("so") or []) + list(row.get("qte") or [])
+                ]
+                if choices:
+                    return render_template("project_choose.html", old_key=key, choices=choices, layout=current_layout())
+            alias = (migration.get("aliases") or {}).get(key)
+            if alias and project_by_key(alias) is not None:
+                return redirect(url_for("project_page", key=alias))
             folder = vault_folder_for_key(key)
             if folder:
                 start_run()
@@ -2474,6 +2502,51 @@ def create_app(
                 "key": key,
                 "key_url": url_for("project_page", key=key),
             }
+        )
+
+    @app.post("/api/pending/merge")
+    def api_pending_merge():
+        """Add a new assignment's SO/QTE numbers to an existing project (another order of the same job)."""
+        payload = request.get_json(silent=True) or {}
+        message_id = str(payload.get("message_id") or "")
+        key = str(payload.get("key") or "")
+        entry = (state_mod.load(state_path).get("pending") or {}).get(message_id)
+        if entry is None or (entry.get("status") or "new") != "new":
+            return jsonify({"error": "This assignment was already handled or no longer exists - refresh the page"}), 404
+        project = project_by_key(key)
+        if project is None or project.get("archived"):
+            return jsonify({"error": "unknown project"}), 404
+        parsed = entry.get("parsed") or {}
+        sos = sorted(set(parsed.get("so") or ()) - set(project.get("so") or ()))
+        qtes = sorted(set(parsed.get("qte") or ()) - set(project.get("qte") or ()))
+        if not sos and not qtes:
+            return jsonify({"error": "The assignment has no new SO or QTE number to add"}), 400
+        result: dict = {"key": key, "warnings": []}
+        try:
+            if sos:
+                result = add_sos(key, sos, True)
+            if qtes:
+                project = project_by_key(result["key"]) or project
+                with mutex:
+                    with locking.file_lock(lock_file):
+                        path = ensure_project_note(project)
+
+                        def add_qte(data: dict) -> None:
+                            have = [str(value) for value in data.get("qte") or []]
+                            data["qte"] = sorted(set(have) | set(qtes))
+
+                        notes.set_frontmatter(path, add_qte)
+        except LookupError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except OSError as exc:
+            return jsonify({"error": "Could not update the project: %s" % exc}), 500
+        mutate_state(lambda state: projects_mod.mark_pending(state, message_id, "linked"))
+        start_run()
+        new_key = result["key"]
+        return jsonify(
+            {"ok": True, "key": new_key, "key_url": url_for("project_page", key=new_key), "warnings": result.get("warnings") or []}
         )
 
     @app.post("/api/pending/dismiss")
@@ -3698,16 +3771,19 @@ def create_app(
             owner = so_owner(so, key)
             if owner is not None:
                 warnings.append("%s also has its own folder: %s" % (so, owner.get("name") or owner.get("key")))
-        merged_all = sorted(set(have) | set(new))
-        new_key = project.get("project_no") or merged_all[0]
-        old_prefix = projects_mod.id_prefix_for(project.get("project_no") or "", key)
         folder = Path(project.get("folder") or "")
         note_path = ""
         renamed = ""
         with mutex:
             with locking.file_lock(lock_file):
                 note_path = ensure_project_note(project)
-                merged = projects_mod.add_so(note_path, new, id_prefix=old_prefix if new_key != key else "")
+                try:
+                    body = notes.split_frontmatter(notes.read_text(note_path)[0])[2]
+                except (OSError, ValueError):
+                    body = ""
+                # pin the ids the note already has, so the key change below cannot renumber them
+                old_prefix = tracker_mod.note_id_prefix(body, tracker_mod.known_task_ids(rules)) or projects_mod.id_prefix_for(key)
+                merged = projects_mod.add_so(note_path, new, id_prefix=old_prefix)
                 target_name = so_rename_target(project, merged) if rename else ""
                 if target_name and target_name != folder.name:
                     target = folder.parent / target_name
@@ -3730,6 +3806,11 @@ def create_app(
                                 except OSError:
                                     pass
                             folder = target
+                new_key = base_key(
+                    folder.name, merged, list(project.get("qte") or []), str(project.get("project_no") or "")
+                )
+                if new_key != key and project_by_key(new_key) is not None:
+                    new_key = key  # another folder has that key; keep the qualified one
                 update = {"key": new_key, "so": merged, "note_path": note_path, "folder": str(folder)}
                 if renamed:
                     update["name"] = renamed
@@ -3739,11 +3820,7 @@ def create_app(
         if new_key != key:
 
             def migrate(state: dict) -> None:
-                for bucket in ("projects", "user_links"):
-                    stored = state.get(bucket) or {}
-                    if key in stored and new_key not in stored:
-                        stored[new_key] = stored.pop(key)
-                    state[bucket] = stored
+                tracker_mod.migrate_state_keys(state, {key: new_key})
 
             mutate_state(migrate)
         return {"key": new_key, "so": merged, "added": new, "renamed": renamed, "warnings": warnings}

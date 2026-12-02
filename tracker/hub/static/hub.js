@@ -711,6 +711,7 @@
     var action = target.getAttribute("data-action");
     if (action === "create") { return createPending(target); }
     if (action === "link") { return linkPending(target); }
+    if (action === "merge") { return mergePending(target); }
     if (action === "dismiss") { return dismissPending(target); }
     if (action === "preview") { return previewPending(target); }
     if (action === "simulate-pending") { return simulatePending(target); }
@@ -963,6 +964,21 @@
     toast("Linking folder\u2026");
     post("/api/pending/link", { message_id: messageId, folder: select.value }).then(function (data) {
       toast("Linked " + data.folder + " - building project page\u2026");
+      waitForRefresh(data.key_url, 180000);
+    }).catch(function (error) {
+      busy(button, false);
+      fail(error);
+    });
+  }
+
+  function mergePending(button) {
+    var messageId = button.getAttribute("data-message-id");
+    if (!window.confirm("Add this order's numbers to the existing project instead of creating a new project?")) { return; }
+    busy(button, true);
+    toast("Merging\u2026");
+    post("/api/pending/merge", { message_id: messageId, key: button.getAttribute("data-key") }).then(function (data) {
+      var warnings = (data && data.warnings) || [];
+      toast("Merged" + (warnings.length ? " - " + warnings.join("; ") : "") + " - building project page\u2026");
       waitForRefresh(data.key_url, 180000);
     }).catch(function (error) {
       busy(button, false);

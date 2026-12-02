@@ -83,10 +83,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             found,
             {
-                "Acme SO-111111 0207001": ("Acme", "0207001"),
+                "Acme SO-111111 0207001": ("Acme", "SO-111111"),
                 "ADM/Linked By Name": ("ADM", "Linked By Name"),
                 "Medimmune/QTE-056793": ("Medimmune", "QTE-056793"),
-                "Medimmune/SO-295546": ("Medimmune", "0207846"),
+                "Medimmune/SO-295546": ("Medimmune", "SO-295546"),
             },
         )
 
@@ -129,7 +129,7 @@ class CreateTests(unittest.TestCase):
         self.assertEqual(Path(info["folder"]), folder)
         self.assertTrue((folder / "SO-295546.md").is_file())
         project = matcher.build_projects(self.vault, layout=CUSTOMER)[0]
-        self.assertEqual((project.customer, project.key), ("Medimmune", "0207846"))
+        self.assertEqual((project.customer, project.key), ("Medimmune", "SO-295546"))
 
     def test_reuses_existing_customer_folder_case_insensitively(self):
         (self.vault / "MedImmune").mkdir()
