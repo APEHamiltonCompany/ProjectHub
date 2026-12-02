@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 TOP_KEYS = ("vault", "personal_tasks_path", "time_estimate_template", "ape_sheet_path", "ms_project_path")
-HUB_KEYS = ("refresh_minutes", "due_soon_days", "theme", "auto_reload_pages")
+HUB_KEYS = ("refresh_minutes", "due_soon_days", "theme", "auto_reload_pages", "colorblind")
 THEMES = ("system", "light", "dark")
 BACKUP_KEYS = ("work_offline", "offline_fallback", "daily_time")
 
@@ -109,7 +109,7 @@ def apply_overlay(cfg: dict, overlay: dict) -> dict:
         elif key == "theme":
             if value in THEMES:
                 hub[key] = value
-        elif key == "auto_reload_pages":
+        elif key in ("auto_reload_pages", "colorblind"):
             if isinstance(value, bool):
                 hub[key] = value
     merged["hub"] = hub

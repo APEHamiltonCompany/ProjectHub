@@ -154,6 +154,35 @@
   }
 }
 
+/* Colour-blind friendly health colours (Okabe-Ito): Settings > Appearance sets data-colorblind.
+   Text shades are darker (light theme) so they stay readable; fills are the palette colours. */
+:root[data-colorblind] {
+  --bad: #A84A00;
+  --bad-fill: #D55E00;
+  --warn: #6E6400;
+  --warn-fill: #F0E442;
+  --good: #005A8C;
+  --good-fill: #0072B2;
+}
+:root[data-theme="dark"][data-colorblind] {
+  --bad: #FF8F4D;
+  --bad-fill: #E66A1F;
+  --warn: #F0E442;
+  --warn-fill: #F0E442;
+  --good: #56B4E9;
+  --good-fill: #56B4E9;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-colorblind]:not([data-theme="light"]) {
+    --bad: #FF8F4D;
+    --bad-fill: #E66A1F;
+    --warn: #F0E442;
+    --warn-fill: #F0E442;
+    --good: #56B4E9;
+    --good-fill: #56B4E9;
+  }
+}
+
 * { box-sizing: border-box; }
 
 html, body { height: 100%; }
@@ -247,8 +276,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .side-empty { color: var(--sidebar-muted); font-size: 12px; padding: 4px 20px; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; background: var(--st-open); }
-.dot-bad { background: var(--bad-fill); }
-.dot-warn { background: var(--warn-fill); }
+/* Shape cues so health never relies on colour alone: overdue = diamond, due soon = ring, on track = dot. */
+.dot-bad { background: var(--bad-fill); border-radius: 1px; transform: rotate(45deg) scale(.9); }
+.dot-warn { background: transparent; box-shadow: inset 0 0 0 2.5px var(--warn-fill); }
 .dot-good { background: var(--good-fill); }
 
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 0; }
@@ -464,6 +494,9 @@ tr:last-child td { border-bottom: none; }
 }
 .pill-overdue { color: var(--st-overdue); background: color-mix(in srgb, var(--bad-fill) 10%, transparent); border-color: color-mix(in srgb, var(--bad-fill) 35%, transparent); }
 .pill-due-soon { color: var(--st-due-soon); background: color-mix(in srgb, var(--warn-fill) 16%, transparent); border-color: color-mix(in srgb, var(--warn-fill) 55%, transparent); }
+.pill-overdue::before, .pill-due-soon::before { font: var(--fa-font-solid); margin-right: 4px; font-size: .9em; }
+.pill-overdue::before { content: "\f071"; }   /* triangle-exclamation */
+.pill-due-soon::before { content: "\f017"; }  /* clock */
 .pill-upcoming { color: var(--st-upcoming); background: color-mix(in srgb, var(--st-upcoming) 10%, transparent); border-color: color-mix(in srgb, var(--st-upcoming) 30%, transparent); }
 .pill-done { color: var(--st-done); background: color-mix(in srgb, var(--st-done) 12%, transparent); border-color: color-mix(in srgb, var(--st-done) 30%, transparent); }
 .pill-not-needed { color: var(--st-not-needed); background: color-mix(in srgb, var(--st-not-needed) 12%, transparent); border-color: color-mix(in srgb, var(--st-not-needed) 30%, transparent); text-decoration: line-through; }
@@ -695,9 +728,10 @@ a.chip:hover { text-decoration: none; border-color: var(--accent); color: var(--
   overflow: hidden;
 }
 .card-stripe { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; }
-.stripe-bad { background: var(--bad-fill); }
-.stripe-warn { background: var(--warn-fill); }
-.stripe-good { background: var(--good-fill); }
+/* Shape cues: overdue = wide solid, due soon = dashed, on track = thin. */
+.stripe-bad { background: var(--bad-fill); width: 6px; }
+.stripe-warn { background: repeating-linear-gradient(to bottom, var(--warn-fill) 0 7px, transparent 7px 11px); width: 5px; }
+.stripe-good { background: var(--good-fill); width: 3px; }
 .card-head { display: flex; align-items: flex-start; gap: 8px; }
 .card-name { font-weight: 600; font-size: 13.5px; color: var(--text); overflow-wrap: anywhere; }
 .card-name:hover { color: var(--accent); text-decoration: none; }

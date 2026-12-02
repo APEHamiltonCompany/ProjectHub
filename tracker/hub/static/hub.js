@@ -2824,6 +2824,7 @@
         layout: layout ? layout.value : "board",
         fit: !!(fit && fit.checked),
         auto_reload_pages: !!(autoReload && autoReload.checked),
+        colorblind: !!(document.getElementById("set-colorblind") && document.getElementById("set-colorblind").checked),
         auto_create_projects: !!(document.getElementById("set-auto-create") && document.getElementById("set-auto-create").checked),
         vault: vault ? vault.value : "",
         personal_tasks_path: personal ? personal.value : "",

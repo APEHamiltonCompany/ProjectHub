@@ -23,6 +23,10 @@ data/
 email_drop/*.eml
 *.eml
 
+# Hamilton template font assets (the app uses its own copies in tracker/hub/static/brand)
+Hamilton_branding_templates/fonts/
+Hamilton_branding_templates/fontawesome/
+
 # Agent config
 .abacusai/
 

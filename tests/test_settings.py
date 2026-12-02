@@ -180,6 +180,20 @@ class SettingsHubTests(unittest.TestCase):
         self.assertEqual(self.post("/api/settings", {"theme": "purple"}).status_code, 400)
         self.assertEqual(self.post("/api/settings", {"refresh_minutes": 5000}).status_code, 400)
 
+    def test_colorblind_setting(self):
+        page = self.client.get("/settings", headers=HOST).get_data(as_text=True)
+        self.assertNotIn("data-colorblind", page)
+        self.assertIn('id="set-colorblind"', page)
+        self.assertEqual(self.post("/api/settings", {"colorblind": "yes"}).status_code, 400)
+        self.assertEqual(self.post("/api/settings", {"colorblind": True}).status_code, 200)
+        overlay = json.loads((self.root / "settings.json").read_text(encoding="utf-8"))
+        self.assertIs(overlay["colorblind"], True)
+        for url in ("/settings", "/"):
+            self.assertIn("data-colorblind", self.client.get(url, headers=HOST).get_data(as_text=True))
+        self.assertIn('id="set-colorblind" checked', self.client.get("/settings", headers=HOST).get_data(as_text=True))
+        self.assertEqual(self.post("/api/settings", {"colorblind": False}).status_code, 200)
+        self.assertNotIn("data-colorblind", self.client.get("/", headers=HOST).get_data(as_text=True))
+
     def test_settings_vault_change_reruns(self):
         self.assertEqual(self.post("/api/settings", {"vault": str(self.root / "missing")}).status_code, 400)
         new_vault = self.root / "vault2"

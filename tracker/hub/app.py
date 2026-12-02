@@ -313,6 +313,7 @@ def create_app(
         live["due_soon_days"] = 7 if soon is None else int(soon)
         live["theme"] = theme if theme in settings_mod.THEMES else "system"
         live["auto_reload_pages"] = bool(hub.get("auto_reload_pages", True))
+        live["colorblind"] = bool(hub.get("colorblind", False))
 
     apply_settings()
     lock_file = locking.lock_path_for(cfg)
@@ -1749,6 +1750,7 @@ def create_app(
             "due_soon_days": live["due_soon_days"],
             "theme": live["theme"],
             "auto_reload_pages": live["auto_reload_pages"],
+            "colorblind": live["colorblind"],
             "ui": ui_prefs(),
             "zooms": ZOOMS,
             "nav_projects": nav_projects(),
@@ -4351,6 +4353,7 @@ def create_app(
             "due_soon_days": live["due_soon_days"],
             "theme": live["theme"],
             "auto_reload_pages": live["auto_reload_pages"],
+            "colorblind": live["colorblind"],
             "auto_create_projects": bool(cfg.get("auto_create_projects")),
             "ui": ui_prefs(),
             "checklist_optional": [
@@ -4396,11 +4399,12 @@ def create_app(
             if value not in settings_mod.THEMES:
                 return jsonify({"error": "theme must be system, light or dark"}), 400
             overlay["theme"] = value
-        if "auto_reload_pages" in payload:
-            value = payload.get("auto_reload_pages")
-            if not isinstance(value, bool):
-                return jsonify({"error": "auto_reload_pages must be true or false"}), 400
-            overlay["auto_reload_pages"] = value
+        for flag in ("auto_reload_pages", "colorblind"):
+            if flag in payload:
+                value = payload.get(flag)
+                if not isinstance(value, bool):
+                    return jsonify({"error": "%s must be true or false" % flag}), 400
+                overlay[flag] = value
         if "auto_create_projects" in payload:
             value = payload.get("auto_create_projects")
             if not isinstance(value, bool):
