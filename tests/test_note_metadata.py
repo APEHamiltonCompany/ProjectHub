@@ -4,6 +4,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -112,6 +113,21 @@ class MergeFrontmatterTests(unittest.TestCase):
         )
         self.assertEqual(list(merged), ["customer", "team", "project_manager", "other_links", "zzz"])
 
+    def test_custom_parts_are_kept_untouched(self):
+        parts = [{
+            "part_number": "0207852-001",
+            "ape_id": "APE-48502-001",
+            "name": "Adapter",
+            "qty": 2,
+            "so_status": "Match",
+        }]
+        merged = notes.merge_frontmatter(
+            {"customer": "Acme", "custom_parts": parts},
+            {"project_manager": "Pat M"},
+        )
+        self.assertEqual(merged["custom_parts"], parts)
+        self.assertEqual(list(merged), ["customer", "project_manager", "custom_parts"])
+
 
 class SetFrontmatterTests(unittest.TestCase):
     def setUp(self):
@@ -120,6 +136,20 @@ class SetFrontmatterTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_apply_update_keeps_custom_parts(self):
+        path = self.root / "note.md"
+        path.write_text(
+            NOTE_TEXT.replace(
+                'team: ["A B"]\n',
+                'team: ["A B"]\ncustom_parts:\n- part_number: \'0207852-001\'\n  qty: 2\n',
+            ),
+            encoding="utf-8",
+        )
+        changed, _diff = notes.apply_update(path, {"project_no": "0207846"}, [], date(2026, 11, 6))
+        self.assertTrue(changed)
+        data = frontmatter(path)
+        self.assertEqual(data["custom_parts"], [{"part_number": "0207852-001", "qty": 2}])
 
     def test_preserves_body_crlf_and_bom(self):
         path = self.root / "note.md"

@@ -16,6 +16,13 @@ if str(ROOT) not in sys.path:
 from tracker import notes
 from tracker.hub.app import create_app
 from tests.test_hub import HOST, ORIGIN
+from tests.test_project_files import (
+    DESCRIPTION_PARAGRAPH,
+    PART_PARAGRAPH,
+    document_xml,
+    example_project_files,
+    make_docx,
+)
 
 NOTE_TEXT = """---
 project_no: "0207000"
@@ -271,13 +278,14 @@ class TaskLaunchTests(unittest.TestCase):
             self.post("/api/task/launch_set", {"key": "0207000", "task_id": "", "target": ""}).status_code, 400
         )
 
-    def tool_app(self, tools: dict):
+    def tool_app(self, tools: dict, workflow: list | None = None):
         rules_path = self.root / "rules_tool.yaml"
         rules_path.write_text(
             yaml.safe_dump(
                 {
                     "stages": ["Pre-Fabrication", "System Test", "Closeout", "Completion"],
-                    "workflow": [
+                    "workflow": workflow
+                    or [
                         {
                             "id": "p0207000-review_cpr_so",
                             "stage": "Pre-Fabrication",
@@ -325,6 +333,119 @@ class TaskLaunchTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(self.launched, [])
 
+    def parts_tools(self) -> dict:
+        return {
+            "parts_list_helper": {
+                "path": str(self.exe),
+                "args": ["--project-folder", "{project_folder}"],
+                "project_context": True,
+            }
+        }
+
+    def parts_workflow(self, launch_args=None, email_action=None) -> list:
+        step = {
+            "id": "review_cpr_so",
+            "stage": "Pre-Fabrication",
+            "title": "Part Requirements for Testing",
+            "launch": "tool:parts_list_helper",
+        }
+        if launch_args is not None:
+            step["launch_args"] = launch_args
+        if email_action is not None:
+            step["email_action"] = email_action
+        return [step, {"id": "time_estimate", "stage": "Pre-Fabrication", "title": "Time estimate"}]
+
+    def email_action(self) -> dict:
+        return {
+            "tool": "parts_list_helper",
+            "args": ["--compose-email", "testing"],
+            "requires": ".projectdata/parts_request.json",
+            "label": "E-mail",
+        }
+
+    def test_dict_tool_with_step_launch_args(self):
+        app = self.tool_app(self.parts_tools(), self.parts_workflow(["--mode", "testing"]))
+        response = self.tool_post(app, "/api/task/launch", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["launched"], str(self.exe))
+        self.assertEqual(
+            self.launched,
+            [[str(self.exe), "--project-folder", str(self.folder), "--mode", "testing"]],
+        )
+
+    def test_string_tool_launch_stays_a_string(self):
+        app = self.tool_app({"wire_diagram_builder": str(self.exe)})
+        response = self.tool_post(app, "/api/task/launch", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.launched, [str(self.exe)])
+
+    def test_missing_placeholder_returns_400(self):
+        tools = {"parts_list_helper": {"path": str(self.exe), "args": ["--so", "{so}"]}}
+        app = self.tool_app(tools, self.parts_workflow())
+        response = self.tool_post(app, "/api/task/launch", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.get_json()["error"], "this project has no so")
+        self.assertEqual(self.launched, [])
+
+    def test_project_json_written_before_launch(self):
+        data = self.snapshot()
+        data["projects"][0].update(
+            {
+                "sheet": {
+                    "ae_name": "A E",
+                    "me_name": "M E",
+                    "pm_name": "P M",
+                    "support_name": "S S",
+                    "sales_manager": "Sales",
+                    "instrument": "Vantage",
+                    "description": "Acme assay",
+                    "sk": "SK-1",
+                    "level": "L1",
+                },
+                "triggers": {"work_order_firm": "2026-11-05"},
+                "design_review": "https://example.com/dr",
+            }
+        )
+        self.snapshot_path.write_text(json.dumps(data), encoding="utf-8")
+        app = self.tool_app(self.parts_tools(), self.parts_workflow(["--mode", "testing"]))
+        response = self.tool_post(app, "/api/task/launch", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
+        self.assertEqual(response.status_code, 200)
+        written = json.loads((self.folder / ".projectdata" / "project.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["written_by"], "ProjectHub")
+        self.assertEqual(written["ape_sheet"]["ae"], "A E")
+        self.assertEqual(written["ape_sheet"]["sk"], "SK-1")
+        self.assertEqual(written["links"]["sharepoint"], "https://example.com/sp")
+        self.assertEqual(written["links"]["design_review"], "https://example.com/dr")
+        self.assertEqual(written["dates"]["work_order_firm"], "2026-11-05")
+        self.assertEqual(written["dates"]["ship_date"], "2026-12-01")
+        self.assertEqual(written["upper_level"], "SK-1")
+        self.assertEqual(len(self.launched), 1)
+
+    def test_email_action_hidden_without_parts_request(self):
+        app = self.tool_app(self.parts_tools(), self.parts_workflow(["--mode", "testing"], self.email_action()))
+        page = app.test_client().get("/p/0207000", headers=HOST).get_data(as_text=True)
+        self.assertNotIn('data-action="task-email"', page)
+        response = self.tool_post(app, "/api/task/email", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.launched, [])
+
+    def test_email_action_launches_compose(self):
+        data_dir = self.folder / ".projectdata"
+        data_dir.mkdir()
+        (data_dir / "parts_request.json").write_text(
+            json.dumps({"sharepoint_url": "https://example.com/pr"}), encoding="utf-8"
+        )
+        app = self.tool_app(self.parts_tools(), self.parts_workflow(["--mode", "testing"], self.email_action()))
+        page = app.test_client().get("/p/0207000", headers=HOST).get_data(as_text=True)
+        self.assertIn('data-action="task-email"', page)
+        response = self.tool_post(app, "/api/task/email", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["launched"], str(self.exe))
+        self.assertEqual(
+            self.launched,
+            [[str(self.exe), "--project-folder", str(self.folder), "--compose-email", "testing"]],
+        )
+
     def test_apply_update_keeps_task_launch(self):
         path = self.root / "keep.md"
         path.write_text(
@@ -338,6 +459,250 @@ class TaskLaunchTests(unittest.TestCase):
         self.assertTrue(changed)
         data, _raw, _body = notes.split_frontmatter(notes.read_text(path)[0])
         self.assertEqual(data["task_launch"], {"review_cpr_so": "C:\\tools\\app.exe"})
+
+
+class CompliancePartLaunchTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.vault = self.root / "vault"
+        self.vault.mkdir()
+        self.folder = self.vault / "Acme SO-1 0207000"
+        self.folder.mkdir()
+        self.note = self.folder / "Acme SO-1 0207000.md"
+        self.tpl = self.root / "tpl"
+        (self.tpl / "Generic Test Checklists").mkdir(parents=True)
+        (self.tpl / "Apps Plan").mkdir(parents=True)
+        make_docx(
+            self.tpl / "Generic Test Checklists" / "APE Custom 020XXXX Compliance_V1.0.3.docx",
+            PART_PARAGRAPH + DESCRIPTION_PARAGRAPH,
+        )
+        (self.tpl / "Apps Plan" / "Applications Development Plan Template v3.6.docx").write_bytes(b"adp")
+        self.rules_path = self.root / "rules.yaml"
+        self.rules_path.write_text(
+            yaml.safe_dump(
+                {
+                    "stages": ["Pre-Fabrication", "System Test", "Closeout", "Completion"],
+                    "workflow": [
+                        {
+                            "id": "p0207000-review_cpr_so",
+                            "stage": "Pre-Fabrication",
+                            "title": "Compliance",
+                            "launch": "file:compliance",
+                        },
+                        {
+                            "id": "p0207000-apps_plan",
+                            "stage": "Pre-Fabrication",
+                            "title": "Apps plan",
+                            "launch": "file:apps_plan",
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.state_path = self.root / "state.json"
+        self.snapshot_path = self.root / "snapshot.json"
+        self.config_path = self.root / "config.yaml"
+        self.cfg = {
+            "vault": str(self.vault),
+            "exclude_folders": ["General"],
+            "state_path": str(self.state_path),
+            "snapshot_path": str(self.snapshot_path),
+            "log_path": str(self.root / "last_run.log"),
+            "backup_root": str(self.root / "backups"),
+            "templates_dir": str(self.root / "templates"),
+            "rules_path": str(self.rules_path),
+            "templates_root": str(self.tpl),
+            "project_files": example_project_files(),
+            "me": {"name": "Anthony Zunino"},
+            "hub": {"port": 8765, "refresh_minutes": 15, "toast": False},
+        }
+        self.config_path.write_text(yaml.safe_dump(self.cfg), encoding="utf-8")
+        self.state_path.write_text(
+            json.dumps({"pending": {}, "unmatched": [], "email_overrides": {}, "due_overrides": {}}),
+            encoding="utf-8",
+        )
+        self.snapshot_path.write_text(json.dumps(self.snapshot()), encoding="utf-8")
+        self.launched = []
+        self.app = create_app(self.config_path, port=8765, no_refresh=True, runner=lambda: 0)
+        self.app.testing = True
+        self.app.config["LAUNCHER"] = self.launched.append
+        self.client = self.app.test_client()
+        self.token = self.app.config["HUB_TOKEN"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def snapshot(self) -> dict:
+        return {
+            "generated": "2026-11-10T06:30:00-08:00",
+            "today": "2026-11-10",
+            "projects": [
+                {
+                    "key": "0207000",
+                    "name": "Acme SO-1 0207000",
+                    "folder": str(self.folder),
+                    "note_path": str(self.note),
+                    "customer": "Acme",
+                    "project_no": "0207000",
+                    "so": [],
+                    "qte": ["QTE-1"],
+                    "level": "L1",
+                    "stage": "Pre-Fabrication",
+                    "assigned": "2026-11-02",
+                    "ship_date": "2026-12-01",
+                    "design_need_by": "",
+                    "sharepoint": "https://example.com/sp",
+                    "cpr": "",
+                    "rmt": "",
+                    "team": ["A B"],
+                    "links": [],
+                    "triggers": {},
+                    "tasks": [
+                        {
+                            "id": "p0207000-review_cpr_so",
+                            "title": "Compliance",
+                            "stage": "Pre-Fabrication",
+                            "due": "2026-11-02",
+                            "status": "open",
+                            "mark": " ",
+                            "source": "tracker",
+                        },
+                        {
+                            "id": "p0207000-apps_plan",
+                            "title": "Apps plan",
+                            "stage": "Pre-Fabrication",
+                            "due": "2026-11-02",
+                            "status": "open",
+                            "mark": " ",
+                            "source": "tracker",
+                        },
+                    ],
+                    "emails": [],
+                }
+            ],
+            "pending": [],
+            "unmatched": [],
+        }
+
+    def write_note(self, parts) -> None:
+        lines = [
+            "---",
+            'project_no: "0207000"',
+            "so: []",
+            'qte: ["QTE-1"]',
+            'customer: "Acme"',
+            'project_document: "Compliance"',
+        ]
+        if parts is not None:
+            lines.append("custom_parts:")
+            for part in parts:
+                lines.append("- part_number: '%s'" % part["part_number"])
+                lines.append("  name: '%s'" % part["name"])
+        lines += ["---", "", "body", ""]
+        self.note.write_text("\n".join(lines), encoding="utf-8")
+
+    def post(self, url: str, payload: dict):
+        headers = dict(HOST)
+        headers["X-Hub-Token"] = self.token
+        headers["Origin"] = ORIGIN
+        return self.client.post(url, json=payload, headers=headers)
+
+    def launch(self, parts=None, task_id: str = "p0207000-review_cpr_so"):
+        payload = {"key": "0207000", "task_id": task_id}
+        if parts is not None:
+            payload["parts"] = parts
+        return self.post("/api/task/launch", payload)
+
+    def test_no_custom_parts_copies_generic_file_with_hint(self):
+        self.write_note(None)
+        response = self.launch()
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        dest = self.folder / "APE Custom 0207000 Compliance_V1.0.0.docx"
+        self.assertEqual(data["created"], [str(dest)])
+        self.assertIn("No 020 custom parts", data["hint"])
+        self.assertEqual(self.launched, [str(dest)])
+
+    def test_single_part_is_used_without_asking(self):
+        self.write_note([{"part_number": "0201234", "name": "Test Carrier"}])
+        response = self.launch()
+        self.assertEqual(response.status_code, 200)
+        dest = self.folder / "APE Custom 0201234 Compliance_V1.0.0.docx"
+        self.assertEqual(response.get_json()["created"], [str(dest)])
+        self.assertEqual(self.launched, [str(dest)])
+        xml = document_xml(dest)
+        self.assertIn("0201234", xml)
+        self.assertIn("Test Carrier", xml)
+
+    def test_two_parts_ask_then_open_only_the_chosen(self):
+        self.write_note(
+            [{"part_number": "0201234", "name": "Test Carrier"}, {"part_number": "0207777", "name": "Nest"}]
+        )
+        response = self.launch()
+        self.assertEqual(response.status_code, 400)
+        data = response.get_json()
+        self.assertEqual(data["error"], "Choose the 020 parts to generate")
+        self.assertEqual([row["part_number"] for row in data["choose_parts"]], ["0201234", "0207777"])
+        self.assertEqual([row["exists"] for row in data["choose_parts"]], [False, False])
+        self.assertEqual(self.launched, [])
+        response = self.launch(["0207777"])
+        self.assertEqual(response.status_code, 200)
+        dest = self.folder / "APE Custom 0207777 Compliance_V1.0.0.docx"
+        self.assertEqual(response.get_json()["created"], [str(dest)])
+        self.assertEqual(self.launched, [str(dest)])
+
+    def test_both_parts_open_two_files(self):
+        self.write_note(
+            [{"part_number": "0201234", "name": "Test Carrier"}, {"part_number": "0207777", "name": "Nest"}]
+        )
+        response = self.launch(["0201234", "0207777"])
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(len(data["created"]), 2)
+        self.assertEqual(data["launched"], str(self.folder / "APE Custom 0201234 Compliance_V1.0.0.docx"))
+        self.assertEqual(len(self.launched), 2)
+
+    def test_unknown_part_and_empty_selection(self):
+        self.write_note(
+            [{"part_number": "0201234", "name": "Test Carrier"}, {"part_number": "0207777", "name": "Nest"}]
+        )
+        self.assertEqual(self.launch(["0209999"]).status_code, 400)
+        self.assertEqual(self.launch([]).status_code, 400)
+        self.assertEqual(self.launched, [])
+
+    def test_apps_plan_unchanged(self):
+        self.write_note([{"part_number": "0201234", "name": "Test Carrier"}])
+        response = self.launch(task_id="p0207000-apps_plan")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        dest = self.folder / "Applications Development Plan QTE-1.docx"
+        self.assertEqual(data["created"], [str(dest)])
+        self.assertNotIn("parts", data)
+        self.assertNotIn("hint", data)
+        self.assertEqual(self.launched, [str(dest)])
+
+
+class PartsRequestLinkTests(unittest.TestCase):
+    def test_link_from_parts_request_json(self):
+        from tracker.models import Project
+        from tracker.tracker import parts_request_link
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "Acme SO-1 0207000"
+            data_dir = folder / ".projectdata"
+            data_dir.mkdir(parents=True)
+            project = Project(folder=str(folder), name="Acme SO-1 0207000", project_no="0207000")
+            self.assertEqual(parts_request_link(project), "")
+            (data_dir / "parts_request.json").write_text(
+                json.dumps({"sharepoint_url": "https://example.com/pr"}), encoding="utf-8"
+            )
+            self.assertEqual(parts_request_link(project), "https://example.com/pr")
+            (data_dir / "parts_request.json").write_text(
+                json.dumps({"sharepoint_url": "not-a-url"}), encoding="utf-8"
+            )
+            self.assertEqual(parts_request_link(project), "")
 
 
 class LauncherFocusTests(unittest.TestCase):
@@ -374,6 +739,48 @@ class LauncherFocusTests(unittest.TestCase):
         with mock.patch.object(winfocus, "top_windows", return_value={10: 1, 20: 99, 30: 7}), \
                 mock.patch.object(winfocus, "process_tree", return_value={5, 7}):
             self.assertEqual(winfocus.find_launched_window({10: 1}, 5, timeout=1), 30)
+
+
+class LaunchKeyTests(unittest.TestCase):
+    def test_hyphenated_project_number_maps_to_step_id(self):
+        from tracker.hub.app import _launch_keys
+
+        self.assertEqual(_launch_keys("p0207869-review_cpr_so"), ("p0207869-review_cpr_so", "review_cpr_so"))
+        self.assertEqual(_launch_keys("pPRJ-009116-review_cpr_so"), ("pPRJ-009116-review_cpr_so", "review_cpr_so"))
+
+
+class TestDateTests(unittest.TestCase):
+    def rules(self):
+        from tracker import rules as rules_mod
+
+        return rules_mod.load_rules(ROOT / "tracker" / "rules.yaml")
+
+    def test_schedule_test_date_picks_testing_row(self):
+        from tracker.tracker import schedule_test_date
+
+        rows = [
+            {"name": "Send List of SO Parts Needed for Testing", "start": "2026-11-20", "finish": "2026-11-21"},
+            {"name": "Pre-FAT", "start": "2026-12-01", "finish": "2026-12-02"},
+            {"name": "Testing", "start": "2026-12-15", "finish": "2026-12-19"},
+        ]
+        self.assertEqual(schedule_test_date(self.rules(), rows), "2026-12-15")
+
+    def test_schedule_test_date_without_testing_row(self):
+        from tracker.tracker import schedule_test_date
+
+        self.assertEqual(
+            schedule_test_date(self.rules(), [{"name": "Pre-FAT", "start": "2026-12-01", "finish": "2026-12-02"}]),
+            "",
+        )
+        self.assertEqual(schedule_test_date(self.rules(), []), "")
+        self.assertEqual(schedule_test_date(self.rules(), None), "")
+
+    def test_project_payload_dates_test(self):
+        from tracker.hub.project_handoff import project_payload
+
+        payload = project_payload({"name": "Acme", "project_no": "0207000", "test_date": "2026-12-15"})
+        self.assertEqual(payload["dates"]["test"], "2026-12-15")
+        self.assertNotIn("test", project_payload({"name": "Acme"})["dates"])
 
 
 if __name__ == "__main__":

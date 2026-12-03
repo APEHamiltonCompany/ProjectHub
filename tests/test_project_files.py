@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tracker import extract, matcher, notes, project_files as pf
+from tracker import docx_fill, extract, matcher, notes, project_files as pf
 from tracker import projects as projects_mod
 from tracker.hub.app import create_app
 from tracker.models import Email
@@ -23,6 +24,54 @@ from tests.test_file_templates import NOTE_TEXT, FileTemplateTests
 from tests.test_hub import HOST, ORIGIN
 
 EXAMPLE = ROOT / "tracker" / "config.example.yaml"
+REAL_COMPLIANCE = Path("R:/APE_AE/TEMPLATES/Generic Test Checklists/APE Custom 020XXXX Compliance_V1.0.3.docx")
+DOCX_NS = (
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+)
+PART_PARAGRAPH = (
+    '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr>'
+    '<w:r><w:rPr><w:b/><w:bCs/><w:sz w:val="20"/></w:rPr><w:t>Part Number</w:t></w:r>'
+    '<w:r><w:rPr><w:b/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">: </w:t></w:r>'
+    '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/><w:t xml:space="preserve">      </w:t></w:r>'
+    '<w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>Barcode</w:t></w:r>'
+    '<w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">: </w:t></w:r>'
+    '</w:p>'
+)
+DESCRIPTION_PARAGRAPH = (
+    '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr>'
+    '<w:r><w:rPr><w:b/><w:bCs/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">Description: </w:t></w:r>'
+    '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r>'
+    '</w:p>'
+)
+TAG_PARAGRAPH = (
+    '<w:p><w:sdt><w:sdtPr><w:rPr><w:sz w:val="20"/></w:rPr><w:id w:val="1"/>'
+    '<w:tag w:val="part_number"/><w:showingPlcHdr/>'
+    '<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox></w:sdtPr><w:sdtEndPr/>'
+    '<w:sdtContent><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t>Click here</w:t></w:r></w:sdtContent>'
+    '</w:sdt></w:p>'
+)
+
+
+def make_docx(path: Path, body: str, extra: dict | None = None) -> Path:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", b"<Types/>")
+        archive.writestr(
+            "word/document.xml",
+            (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                "<w:document %s><w:body>%s</w:body></w:document>" % (DOCX_NS, body)
+            ).encode("utf-8"),
+        )
+        for name, data in (extra or {}).items():
+            archive.writestr(name, data)
+    return path
+
+
+def document_xml(path: Path) -> str:
+    with zipfile.ZipFile(path) as archive:
+        return archive.read("word/document.xml").decode("utf-8")
+
 
 
 def make_templates(root: Path) -> Path:
@@ -209,6 +258,167 @@ class CreateWithProjectFilesTests(unittest.TestCase):
         text = notes.read_text(info["note_path"])[0]
         self.assertIn("Choose test matrix and project document on the project page (Project files)", text)
         self.assertNotIn("test_matrix", self.frontmatter(info))
+
+
+class DocxFillTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_label_value_goes_after_label_and_keeps_barcode(self):
+        path = make_docx(
+            self.root / "doc.docx",
+            PART_PARAGRAPH + DESCRIPTION_PARAGRAPH,
+            {"word/styles.xml": b"<styles/>", "word/media/image1.png": b"\x89PNG"},
+        )
+        before = zipfile.ZipFile(path)
+        styles_before = before.read("word/styles.xml")
+        image_before = before.read("word/media/image1.png")
+        names_before = before.namelist()
+        before.close()
+        docx_fill.fill(
+            path,
+            [("part_number", "Part Number:", "0201234"), ("description", "Description:", "Test Carrier")],
+        )
+        xml = document_xml(path)
+        self.assertIn('<w:t xml:space="preserve"> 0201234</w:t>', xml)
+        self.assertIn('<w:t xml:space="preserve"> Test Carrier</w:t>', xml)
+        self.assertIn("Barcode", xml)
+        self.assertLess(xml.index("0201234"), xml.index("Barcode"))
+        run = xml[xml.rfind("<w:r>", 0, xml.index("0201234")):xml.find("</w:r>", xml.index("0201234"))]
+        self.assertNotIn("<w:b/>", run)
+        self.assertNotIn("<w:bCs/>", run)
+        self.assertIn('<w:sz w:val="20"/>', run)
+        after = zipfile.ZipFile(path)
+        self.assertEqual(after.namelist(), names_before)
+        self.assertEqual(after.read("word/styles.xml"), styles_before)
+        self.assertEqual(after.read("word/media/image1.png"), image_before)
+        after.close()
+
+    def test_tag_content_control_is_filled_in_place(self):
+        path = make_docx(self.root / "tag.docx", TAG_PARAGRAPH)
+        docx_fill.fill(path, [("part_number", "Part Number:", "0201234")])
+        xml = document_xml(path)
+        self.assertIn("0201234", xml)
+        self.assertNotIn("Click here", xml)
+        self.assertNotIn("showingPlcHdr", xml)
+        self.assertIn("w14:checkbox", xml)
+
+    def test_missing_label_raises(self):
+        path = make_docx(self.root / "missing.docx", DESCRIPTION_PARAGRAPH)
+        with self.assertRaisesRegex(ValueError, "label not found: Part Number:"):
+            docx_fill.fill(path, [("part_number", "Part Number:", "0201234")])
+
+    @unittest.skipUnless(REAL_COMPLIANCE.is_file(), "real compliance template not reachable")
+    def test_real_template_keeps_checkboxes(self):
+        path = self.root / REAL_COMPLIANCE.name
+        path.write_bytes(REAL_COMPLIANCE.read_bytes())
+        docx_fill.fill(
+            path,
+            [("part_number", "Part Number:", "0201234"), ("description", "Description:", "Test Carrier")],
+        )
+        xml = document_xml(path)
+        self.assertIn("0201234", xml)
+        self.assertIn("Test Carrier", xml)
+        self.assertEqual(xml.count("w14:checkbox"), 18)
+
+
+class PartComplianceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        folder = self.root / "tpl" / "Generic Test Checklists"
+        folder.mkdir(parents=True)
+        make_docx(folder / "APE Custom 020XXXX Compliance_V1.0.3.docx", PART_PARAGRAPH + DESCRIPTION_PARAGRAPH)
+        self.cfg = {"templates_root": str(self.root / "tpl"), "project_files": example_project_files()}
+        self.folder = self.root / "proj"
+        self.folder.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def item(self):
+        return pf.item_by_id(self.cfg, "compliance")
+
+    def test_specs_carry_per_part_settings(self):
+        item = self.item()
+        self.assertTrue(item["per_part"])
+        self.assertEqual(item["part_name"], "APE Custom {part_number} Compliance_V1.0.0")
+        self.assertEqual(item["fill"], {"part_number": "Part Number:", "description": "Description:"})
+        self.assertFalse(pf.item_by_id(self.cfg, "apps_plan")["per_part"])
+        self.assertEqual(pf.item_by_id(self.cfg, "apps_plan")["fill"], {})
+
+    def test_custom_parts_filters_and_dedupes(self):
+        frontmatter = {
+            "custom_parts": [
+                {"part_number": "0201234", "name": "Carrier"},
+                {"part_number": "SK-999", "name": "Not custom"},
+                {"part_number": "0201234", "name": "Carrier again"},
+                {"part_number": "0207777", "name": "Nest"},
+                "junk",
+            ]
+        }
+        self.assertEqual(
+            pf.custom_parts(frontmatter),
+            [{"part_number": "0201234", "name": "Carrier"}, {"part_number": "0207777", "name": "Nest"}],
+        )
+        self.assertEqual(pf.custom_parts({}), [])
+        self.assertEqual(pf.custom_parts(None), [])
+
+    def test_part_dest_name_uses_part_number(self):
+        self.assertEqual(
+            pf.part_dest_name(self.item(), TOKENS, {"part_number": "0201234", "name": "Carrier"}),
+            "APE Custom 0201234 Compliance_V1.0.0.docx",
+        )
+        with self.assertRaisesRegex(ValueError, "020 part number"):
+            pf.part_dest_name(self.item(), TOKENS, {"part_number": "", "name": "Carrier"})
+
+    def test_ensure_part_file_fills_and_never_overwrites(self):
+        part = {"part_number": "0201234", "name": "Test Carrier"}
+        path, created = pf.ensure_part_file(self.cfg, self.item(), self.folder, TOKENS, part)
+        self.assertTrue(created)
+        self.assertEqual(path.name, "APE Custom 0201234 Compliance_V1.0.0.docx")
+        xml = document_xml(path)
+        self.assertIn("0201234", xml)
+        self.assertIn("Test Carrier", xml)
+        path.write_bytes(b"edited")
+        again, created = pf.ensure_part_file(self.cfg, self.item(), self.folder, TOKENS, part)
+        self.assertFalse(created)
+        self.assertEqual(again.read_bytes(), b"edited")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["APE Custom 0201234 Compliance_V1.0.0.docx"])
+
+    def test_ensure_part_file_skips_empty_name(self):
+        path, created = pf.ensure_part_file(
+            self.cfg, self.item(), self.folder, TOKENS, {"part_number": "0201234", "name": ""}
+        )
+        self.assertTrue(created)
+        xml = document_xml(path)
+        self.assertIn("0201234", xml)
+        self.assertIn("Description: ", xml)
+
+    def test_status_lists_parts(self):
+        rows = pf.status(
+            self.cfg,
+            self.folder,
+            TOKENS,
+            {"project_document": "Compliance", "custom_parts": [{"part_number": "0201234", "name": "Carrier"}]},
+        )
+        row = next(row for row in rows if row.get("item") == "compliance")
+        self.assertEqual(
+            row["parts"],
+            [
+                {
+                    "part_number": "0201234",
+                    "name": "Carrier",
+                    "file": "APE Custom 0201234 Compliance_V1.0.0.docx",
+                    "exists": False,
+                }
+            ],
+        )
+        self.assertEqual(row["file"], "APE Custom 0201234 Compliance_V1.0.0.docx")
 
 
 class ProjectFilesHubTests(unittest.TestCase):

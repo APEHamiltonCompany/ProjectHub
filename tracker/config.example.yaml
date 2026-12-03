@@ -90,7 +90,7 @@ project_files:
     - {id: parts_request, label: Parts request, source: 'Parts Request/PartsRequestSO-*.xlsx', name: 'PartsRequest{ident}'}
     - {id: test_matrix_l1, group: test_matrix, label: L1Carrier, source: 'Design Review Test Matrix/DesignReview_TestMatrix_L1Carrier*.pptx', name: 'DesignReview_TestMatrix_L1Carrier {ident}'}
     - {id: test_matrix_l2l3, group: test_matrix, label: L2L3, source: 'Design Review Test Matrix/DesignReview_TestMatrix_L2L3*.pptx', name: 'DesignReview_TestMatrix_L2L3 {ident}'}
-    - {id: compliance, group: project_document, label: Compliance, source: 'Generic Test Checklists/APE Custom 020XXXX Compliance_V*.docx', name: 'APE Custom {project_no} Compliance_V1.0.0'}
+    - {id: compliance, group: project_document, label: Compliance, source: 'Generic Test Checklists/APE Custom 020XXXX Compliance_V*.docx', name: 'APE Custom {project_no} Compliance_V1.0.0', per_part: true, part_name: 'APE Custom {part_number} Compliance_V1.0.0', fill: {part_number: 'Part Number:', description: 'Description:'}}
     - {id: apps_plan, group: project_document, label: Applications plan, source: 'Apps Plan/Applications Development Plan Template v*.docx', name: 'Applications Development Plan {ident}'}
   groups:
     test_matrix: {label: Test matrix, none_allowed: true}
@@ -182,6 +182,15 @@ backup_vault:
 tools:
   # WireDiagramBuilder.exe, launched from wiring-diagram tasks.
   wire_diagram_builder: ""
+  # A tool can also be a dict with its own arguments; {project_folder} and the other template
+  # placeholders are filled from the project. project_context: true writes .projectdata/project.json
+  # into the project folder before the tool starts.
+  # parts_list_helper:
+  #   path: C:/repos/PartsListHelper/dist/PartsListHelper.exe
+  #   args:
+  #     - --project-folder
+  #     - '{project_folder}'
+  #   project_context: true
 # Files copied from a task button ('template:<name>' launches; 'file:<id>' uses project_files above). {ident} = SO/QTE, {project_folder} = the project folder.
 file_templates:
   parts_request:

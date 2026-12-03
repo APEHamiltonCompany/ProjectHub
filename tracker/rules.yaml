@@ -49,7 +49,7 @@ workflow:
   - {id: test_matrix, stage: Pre-Fabrication, milestone: ms_prefab, title: "Test Matrix (in Design Review)", trigger: internal_design_review, offset: 1, launch: 'file:test_matrix', repeat: false, mandatory: true}
   - {id: design_review, stage: Pre-Fabrication, milestone: ms_prefab, title: "Design review: present wiring diagram + test matrix; update RMT", trigger: design_review, offset: 0, launch: 'file:test_matrix', repeat: false}
   - {id: apps_plan, stage: Pre-Fabrication, milestone: ms_test_plan, title: "Applications Test Plan/APE Part Compliance (in Project Page)", trigger: design_review, offset: 5, launch: 'file:project_document', repeat: false, mandatory: true}
-  - {id: parts_for_testing, stage: Pre-Fabrication, milestone: ms_test_plan, title: "Part Requirements for Testing (in Project Page)", trigger: work_order_firm, offset: 5, launch: 'file:parts_request', mandatory: true}
+  - {id: parts_for_testing, stage: Pre-Fabrication, milestone: ms_test_plan, title: "Part Requirements for Testing (in Project Page)", trigger: work_order_firm, offset: 5, launch: 'tool:parts_list_helper', launch_args: ['--mode', 'testing'], email_action: {tool: parts_list_helper, args: ['--compose-email', 'testing'], requires: '.projectdata/parts_request.json', label: 'E-mail'}, mandatory: true}
   - {id: app_dev, stage: System Test, milestone: ms_testing, title: "Preliminary applications development (controllers, simulated apps)", levels: [L2, L3, L4]}
   - {id: system_setup, stage: System Test, milestone: ms_testing, title: "System Set up (Lab)", trigger: at_notification, offset: 2, levels: [L2, L3, L4], mandatory: true}
   - {id: device_cables, stage: System Test, milestone: ms_testing, title: "Update Device Cables (Cable Document)", trigger: at_notification, offset: 5, mandatory: true}
@@ -64,7 +64,7 @@ workflow:
   - {id: co_methods, stage: Closeout, milestone: ms_closeout, title: "Methods posted to project page", levels: [L2, L3, L4]}
   - {id: co_labware, stage: Closeout, milestone: ms_closeout, title: "Labware (in Project Page)", trigger: closeout, offset: 5, mandatory: true}
   - {id: co_support_docs, stage: Closeout, milestone: ms_closeout, title: "Integration support documents posted", levels: [L2, L3, L4]}
-  - {id: co_parts_list, stage: Closeout, milestone: ms_closeout, title: "Parts List Entry (in Parts list)", trigger: closeout, offset: 5, mandatory: true}
+  - {id: co_parts_list, stage: Closeout, milestone: ms_closeout, title: "Parts List Entry (in Parts list)", trigger: closeout, offset: 5, launch: 'tool:parts_list_helper', launch_args: ['--mode', 'parts-list'], mandatory: true}
   - {id: co_software, stage: Closeout, milestone: ms_closeout, title: "Device controller / installers published (when applicable)", levels: [L2, L3, L4]}
   - {id: co_adp_results, stage: Closeout, milestone: ms_closeout, title: "Complete Applications Test Plan (in Project Page)", trigger: closeout, offset: 5, launch: 'file:project_document', mandatory: true}
   - {id: co_device_controller, stage: Closeout, milestone: ms_closeout, title: "Device Controller (Shared One Drive folder) (When Applicable)", trigger: closeout, offset: 5, mandatory: true}
