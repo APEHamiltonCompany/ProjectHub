@@ -178,10 +178,27 @@
 <section class="panel" data-fold="archived">
   <div class="panel-head"><h2>Archived</h2><span class="small muted">{{ archived|length }}</span></div>
   <p class="small muted">Archived folders stay where they are. The hub does not read them from R: and hides them from the boards (use Show archived on the board). Their SO/QTE numbers still match emails.</p>
+  <p class="small muted">Archiving copies the project's compliance pages to the forms library (020 parts to Custom Parts, other part numbers to Standard Parts). The newest version stays in the main folder; older versions and same-version copies with another date go to Previous Versions. <strong>Copy compliance pages</strong> finds pages of archived projects that are not there yet (for example archived while R: was offline) and shows them before copying.</p>
   {% if archived %}
+  <div class="row stage-bulk">
+    <button type="button" class="btn" data-action="compliance-scan">Copy compliance pages</button>
+    <span class="small muted" id="compliance-status"></span>
+  </div>
+  <div id="compliance-preview" hidden>
+    <div class="row stage-bulk">
+      <button type="button" class="btn primary small" data-action="compliance-copy">Copy selected</button>
+      <span class="small muted" id="compliance-count"></span>
+    </div>
+    <div class="table-wrap">
+      <table class="projects-table">
+        <thead><tr><th><input type="checkbox" id="compliance-select-all" aria-label="Select all"></th><th>Project</th><th>Page</th><th>Goes to</th><th>Why</th></tr></thead>
+        <tbody id="compliance-rows"></tbody>
+      </table>
+    </div>
+  </div>
   <div class="table-wrap">
     <table class="projects-table">
-      <thead><tr><th>Project</th><th>Customer</th><th>Archived</th><th>New emails</th><th></th></tr></thead>
+      <thead><tr><th>Project</th><th>Customer</th><th>Archived</th><th>New emails</th><th>Compliance pages</th><th></th></tr></thead>
       <tbody>
       {% for row in archived %}
         <tr>
@@ -189,6 +206,8 @@
           <td>{{ row.customer }}</td>
           <td class="nowrap">{{ row.archived_at }}</td>
           <td class="nowrap">{% if row.archived_new_emails %}<span class="pill pill-due-soon">{{ row.archived_new_emails }}</span>{% endif %}</td>
+          {% set comp = row.compliance %}
+          <td class="small">{% if comp %}{% set n = (comp.copied or 0) + (comp.replaced or 0) %}{% if n %}{{ n }} copied{% endif %}{% if comp.history %} &middot; {{ comp.history }} previous{% endif %}{% if comp.present %} &middot; {{ comp.present }} already there{% endif %}{% if comp.failed %} <span class="pill pill-overdue" title="{{ comp.failed|join('; ') }}">{{ comp.failed|length }} not copied</span>{% endif %}{% if comp.no_number %} <span class="muted" title="{{ comp.no_number|join(', ') }}">{{ comp.no_number|length }} without part number</span>{% endif %}{% if not n and not comp.history and not comp.present and not comp.failed and not comp.no_number %}<span class="muted">none found</span>{% endif %}{% else %}<span class="muted">not checked</span>{% endif %}</td>
           <td class="nowrap"><button type="button" class="btn small" data-action="project-unarchive" data-key="{{ row.key }}">Reactivate</button></td>
         </tr>
       {% endfor %}
