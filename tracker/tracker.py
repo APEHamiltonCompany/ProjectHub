@@ -20,6 +20,7 @@ from tracker import rules as rules_mod
 from tracker import settings as settings_mod
 from tracker import state as state_mod
 from tracker import team
+from tracker import trt
 from tracker.models import Email, Project, Task
 from tracker.sources import collect_all
 from tracker.sources import ape_sheet
@@ -708,7 +709,9 @@ def scan_projects(
     projects: list[Project] = []
     frozen: dict[str, dict] = {}
     fixed: dict[str, str] = {}
-    for folder, customer in matcher.project_dirs(vault, cfg.get("exclude_folders") or [], matcher.folder_layout(cfg)):
+    found = [(folder, customer, False) for folder, customer in matcher.project_dirs(vault, cfg.get("exclude_folders") or [], matcher.folder_layout(cfg))]
+    found.extend((folder, "", True) for folder in trt.dirs(vault) if vault)
+    for folder, customer, is_trt in found:
         key = by_rel.get(matcher.relative_folder(vault, folder).lower())
         entry = previous.get(key) if key else None
         if entry is not None:
@@ -717,6 +720,13 @@ def scan_projects(
             frozen[key] = entry
             fixed[str(stub.folder)] = key
             projects.append(stub)
+            continue
+        if is_trt:
+            project = trt.project_for(folder)
+            key = key or project.hub_key
+            project.archived = key in archived
+            fixed[str(project.folder)] = key
+            projects.append(project)
             continue
         project = matcher.project_from_folder(folder, customer)
         if key:
@@ -730,7 +740,7 @@ def ensure_notes(projects: list[Project], dry_run: bool) -> list[str]:
     """Give every project folder without a .md note a minimal one (never overwrites)."""
     created: list[str] = []
     for project in projects:
-        if project.note_path:
+        if project.note_path or trt.is_key(project.key):
             continue
         try:
             path, new = projects_mod.create_note_for_folder(project.folder, project.customer, dry_run=dry_run)
@@ -1683,6 +1693,12 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             )
     else:
         out("tracker sheet: %s" % (sheet.get("error") or "unavailable"))
+    trt_entries = trt.refresh(emails, stored_state.get("trt_requests") or {}, sheet, today)
+    trt_open = [entry for entry in trt_entries.values() if entry.get("status") == "new"]
+    out("TRT requests: %d waiting, %d tracked" % (len(trt_open), sum(1 for e in trt_entries.values() if e.get("status") == "tracked")))
+    if not args.dry_run:
+        for path in trt.fill_notes(cfg, trt_entries):
+            out("  TRT note updated: %s" % path)
     schedule_data = None
     schedule_matches: dict[str, dict] = {}
     schedule_mine = 0
@@ -1730,7 +1746,7 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
 
     note_changes: list[str] = []
     for project in projects:
-        if project.key in frozen:
+        if project.key in frozen or trt.is_key(project.key):
             continue
         project_triggers = dict(triggers.get(project.key) or {})
         if "assignment" not in project_triggers and project.assigned:
@@ -1877,6 +1893,7 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
                     for key, bucket in triggers.items()
                 },
                 "pending": pending,
+                "trt_requests": trt_entries,
                 "email_overrides": stored_state.get("email_overrides") or {},
                 "due_overrides": due_overrides,
                 "computed_due": computed_due,
@@ -1897,6 +1914,8 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             expected_links=list(cfg.get("expected_links") or notes.EXPECTED_LINKS),
         )
         snapshot["conflicts"] = conflicts
+        trt.annotate_snapshot(snapshot, trt_entries)
+        snapshot["trt_sheet_rows"] = trt.picker_rows(sheet)
         snapshot["auto_create"] = {"enabled": bool(cfg.get("auto_create_projects")), "blocked": block if cfg.get("auto_create_projects") else ""}
         add_team_fields(cfg, snapshot, schedule_matches)
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)

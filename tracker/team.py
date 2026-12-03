@@ -451,6 +451,9 @@ def my_transfers(cfg: dict, roster: list[dict] | None = None) -> dict:
 
 
 def import_target(cfg: dict, request: dict) -> Path:
+    if str(request.get("key") or "").startswith("TRT-"):
+        name = matcher.sanitize_name(str(request.get("name") or request.get("key")))
+        return Path(str(cfg.get("vault") or "")) / matcher.TRT_DIR / name
     rel = matcher.folder_name_for(
         request.get("customer") or "",
         list(request.get("so") or []),

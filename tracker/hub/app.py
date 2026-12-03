@@ -30,6 +30,7 @@ from tracker import state as state_mod
 from tracker import support_email as support_mod
 from tracker import team as team_mod
 from tracker import tracker as tracker_mod
+from tracker import trt as trt_mod
 from tracker.hub import tasks as tasks_mod
 from tracker.hub import timesheet as timesheet_mod
 from tracker.hub.note_cache import NoteCache
@@ -1200,6 +1201,16 @@ def create_app(
         rows.sort(key=lambda entry: str(entry.get("received") or ""), reverse=True)
         return rows
 
+    def trt_requests(status: str, today: date) -> list[dict]:
+        rows = []
+        for entry in (state_mod.load(state_path).get("trt_requests") or {}).values():
+            if (entry.get("status") or "new") != status:
+                continue
+            due = _iso(entry.get("response_by"))
+            rows.append(dict(entry, days_left=(due - today).days if due else None))
+        rows.sort(key=lambda row: (row.get("response_by") or "9999", str(row.get("received") or "")))
+        return rows
+
     def backup_root() -> Path:
         raw = cfg.get("backup_root") or (ROOT / "backups")
         path = Path(raw)
@@ -1643,7 +1654,9 @@ def create_app(
                     "missing_links": project_missing_links(project),
                     "archived": bool(project.get("archived")),
                     "archived_new_emails": int(project.get("archived_new_emails") or 0),
-                    "can_archive": (project.get("stage") or "") == COMPLETION_STAGE,
+                    "can_archive": (project.get("stage") or "") == COMPLETION_STAGE or bool(project.get("trt")),
+                    "trt": bool(project.get("trt")),
+                    "sk": project.get("sk") or "",
                 }
             )
         return cards
@@ -1651,6 +1664,8 @@ def create_app(
     def board_columns(cards: list[dict], stages: list[str]) -> list[dict]:
         order = list(lifecycle or stages)
         active = [card for card in cards if not card.get("archived")]
+        if any(card["stage"] == trt_mod.STAGE for card in active) and trt_mod.STAGE not in order:
+            order.insert(0, trt_mod.STAGE)
         archived = [card for card in cards if card.get("archived")]
         for card in active:
             stage = card["stage"] or "Other"
@@ -1828,6 +1843,8 @@ def create_app(
             team=team,
             owner_flags=visible_owner_flags(snap, state),
             pending=pending_rows,
+            trt_rows=trt_requests("new", today),
+            trt_sheet_rows=snap.get("trt_sheet_rows") or [],
             folders=folder_choices() if pending_rows else [],
             overdue=overdue,
             soon=soon,
@@ -2135,6 +2152,7 @@ def create_app(
             stage_filter=str(request.args.get("stage") or ""),
             archived=archived,
             reassigned=reassigned,
+            trt_dismissed=trt_requests("dismissed", date.today()),
             old_archive=old_archive,
             deleted=deleted,
             pending=pending_new(),
@@ -2564,6 +2582,88 @@ def create_app(
             return jsonify({"error": "unknown pending entry"}), 404
         return jsonify({"message_id": message_id, "status": "dismissed"})
 
+    def trt_set(entry_id: str, fn):
+        def apply(state: dict):
+            entry = (state.get("trt_requests") or {}).get(entry_id)
+            if entry is None:
+                return None
+            fn(entry)
+            return dict(entry)
+
+        return mutate_state(apply)
+
+    @app.post("/api/trt/dismiss")
+    def api_trt_dismiss():
+        entry_id = str((request.get_json(silent=True) or {}).get("id") or "")
+        stamp = datetime.now().isoformat(timespec="seconds")
+        done = trt_set(entry_id, lambda entry: entry.update(status="dismissed", dismissed_at=stamp))
+        if done is None:
+            return jsonify({"error": "unknown TRT request"}), 404
+        return jsonify({"ok": True, "id": entry_id, "status": "dismissed"})
+
+    @app.post("/api/trt/undismiss")
+    def api_trt_undismiss():
+        entry_id = str((request.get_json(silent=True) or {}).get("id") or "")
+
+        def apply(entry: dict) -> None:
+            entry["status"] = "tracked" if entry.get("folder") else "new"
+            entry.pop("dismissed_at", None)
+
+        done = trt_set(entry_id, apply)
+        if done is None:
+            return jsonify({"error": "unknown TRT request"}), 404
+        return jsonify({"ok": True, "id": entry_id, "status": done["status"]})
+
+    @app.post("/api/trt/track")
+    def api_trt_track():
+        entry_id = str((request.get_json(silent=True) or {}).get("id") or "")
+        entry = dict((state_mod.load(state_path).get("trt_requests") or {}).get(entry_id) or {})
+        if not entry:
+            return jsonify({"error": "unknown TRT request"}), 404
+        try:
+            result = trt_mod.track(
+                dict(cfg, vault=str(live["vault"])), entry, save_msg=bool(app.config.get("TRT_SAVE_MSG", True))
+            )
+        except (OSError, ValueError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        fields = {name: entry[name] for name in ("status", "folder", "key")}
+        trt_set(entry_id, lambda stored: stored.update(fields))
+        start_run()
+        return jsonify(dict(result, ok=True, id=entry_id))
+
+    @app.post("/api/trt/link")
+    def api_trt_link():
+        payload = request.get_json(silent=True) or {}
+        entry_id = str(payload.get("id") or "")
+        tab, row = str(payload.get("tab") or ""), str(payload.get("row") or "")
+        picked = next(
+            (
+                item
+                for item in snapshot().get("trt_sheet_rows") or []
+                if str(item.get("tab")) == tab and str(item.get("row")) == row
+            ),
+            None,
+        )
+        if tab and picked is None:
+            return jsonify({"error": "that tracker sheet row is not listed; refresh and try again"}), 404
+
+        def apply(entry: dict) -> None:
+            if picked is None:
+                entry.pop("link", None)
+                entry["sheet"] = {}
+                return
+            entry["link"] = {"tab": tab, "row": row}
+            entry["sheet"] = dict(picked)
+            if picked.get("project_no"):
+                entry["sk"] = picked["project_no"]
+            if picked.get("customer"):
+                entry["customer"] = picked["customer"]
+
+        done = trt_set(entry_id, apply)
+        if done is None:
+            return jsonify({"error": "unknown TRT request"}), 404
+        return jsonify({"ok": True, "id": entry_id, "sheet": done.get("sheet") or {}})
+
     @app.post("/api/pending/simulate")
     def api_pending_simulate():
         def apply(state: dict) -> dict:
@@ -2910,6 +3010,9 @@ def create_app(
             for email in project.get("emails") or []:
                 if str(email.get("message_id") or "") == message_id:
                     return dict(email.get("open") or {})
+        for entry in (state_mod.load(state_path).get("trt_requests") or {}).values():
+            if message_id and str(entry.get("message_id") or "") == message_id:
+                return dict(entry.get("open") or {})
         return {}
 
     @app.post("/api/email/open")

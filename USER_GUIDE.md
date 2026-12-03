@@ -242,6 +242,18 @@ Only assignment emails with you on the **To:** line count. If you are only on CC
    - **Dismiss**: not your project, or ignore it. It won't come back.
 5. Due dates for the first steps appear after the automatic refresh that follows. Those steps are: review CPR/SO, ACE questions, and the time estimate (2 business days after assignment).
 
+### 2.2a TRT requests (pre-sales technical reviews)
+An email counts as a TRT request only when its subject starts with `TRT |` (the original, for example `TRT | TEER Device Integration | 2026 11 13`). Replies and forwards (`RE:`, `FW:`) never create one. Pricing and design-review lines in the email are ignored.
+
+The Dashboard lists open requests under **TRT requests**: description, customer, requester, the "TRT Response Needed by" date with days left, the SK (020) number when known, and the CPR link. Pre-Sales rows on the tracker sheet with your AE initials that have no TRT email show there too, marked **FROM TRACKER SHEET**. Pre-Sales rows no longer show up as new assignments.
+
+- **Track**: creates `TRT\<description>` in the vault with a note (requester, response date, CPR link, SK once known) and two tasks: "Review CPR" (today) and "Send TRT response" (the response date). The original email is saved there as a `.msg` when Outlook can do it. The TRT then shows in its own **TRTs** column on the board, with the tracker sheet status and comments (read-only). It is never synced to the sheet or merged with an order; archive it by hand when you are done.
+- **Reassign** (manager / principal engineer): tracks it, then opens the Team page to reassign it like a project. The new owner gets it under `TRT\<description>`.
+- **Dismiss**: removes it for good. Later replies, forwards and tracker sheet rows for it (same CPR link or SK) are ignored. **Projects > Dismissed TRTs** has **Undo**.
+- **Link sheet row**: shown when no Pre-Sales row has the email's CPR link. Pick the row to get its SK, customer, status and comments.
+
+When the order comes in, the assignment arrives as a normal new project. The TRT stays separate until you archive it.
+
 ### 2.3 Work on a project (project page)
 Click a project name, or go to `http://localhost:8765/p/<Sales Order>` (for example `/p/SO-294254`; a QTE, or the 020 number for old folders without an SO). Projects are keyed by Sales Order because one 020 number can belong to several orders. Old links with a 020 number still work: they open the project, or ask which one when several projects shared that number. The page has:
 - **Header**: customer, SO/QTE, level, stage, ship date with days left, design need-by date, team. **Stage** is a dropdown: pick a stage to set it by hand (shown as "set by hand"; stored as `stage_manual:` in the note frontmatter). A stage set by hand always wins over emails. Choose **Follow emails** to go back to the stage the emails give.

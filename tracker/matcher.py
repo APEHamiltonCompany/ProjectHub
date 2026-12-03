@@ -16,13 +16,14 @@ ILLEGAL_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 ARCHIVE_DIR = "_Archive"
 TASKS_DIR = "My Tasks"
 REASSIGNED_DIR = "_Reassigned"
+TRT_DIR = "TRT"
 LAYOUT_FLAT = "flat"
 LAYOUT_CUSTOMER = "customer/so"
 LAYOUTS = (LAYOUT_FLAT, LAYOUT_CUSTOMER)
 
 
 def is_reserved_dir(name: str) -> bool:
-    return str(name).strip().lower() in (ARCHIVE_DIR.lower(), TASKS_DIR.lower(), REASSIGNED_DIR.lower())
+    return str(name).strip().lower() in (ARCHIVE_DIR.lower(), TASKS_DIR.lower(), REASSIGNED_DIR.lower(), TRT_DIR.lower())
 
 
 def extract_keys(text: str) -> dict[str, set[str]]:
