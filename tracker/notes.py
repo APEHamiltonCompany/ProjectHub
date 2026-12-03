@@ -54,6 +54,7 @@ FRONTMATTER_KEYS = [
     "ape_project_id",
     "lab",
     "other_links",
+    "custom_parts",
 ]
 
 APE_NOTE_KEYS = (

@@ -26,6 +26,7 @@
     </ol>
     <div class="hero-meta">
       <div><span class="small muted">Ship date</span><div>{{ ship or "n/a" }} {{ macros.ship_badge(ship_days) }}{% if project.ship_source == "sheet" %}<span class="small muted"> (from sheet)</span>{% endif %}</div></div>
+      <div><span class="small muted">Test date</span><div>{{ project.test_date or "n/a" }}{% if project.test_date %}<span class="small muted"> (MS Project)</span>{% endif %}</div></div>
       <div><span class="small muted">Design need-by</span><div>{{ design or "n/a" }}{% if design_days is not none %}<span class="small muted"> ({{ design_days }}d)</span>{% endif %}</div></div>
       <div><span class="small muted">Stage{% if project.stage_manual %} (set by hand){% endif %}</span><div>
         <select class="stage-select" data-action="stage-set" data-key="{{ project.key }}" aria-label="Stage" title="Set by hand: wins over emails. Choose 'Follow emails' to undo.">
@@ -99,7 +100,7 @@
               {% if task.override_note %}<div class="small muted">{{ task.override_note }}</div>{% endif %}
               {% if task.kind == "manual" %}{{ macros.manual_actions(task) }}{{ macros.manual_edit(task) }}{% endif %}
             </div>
-            <div class="task-launch">{% if task.launch %}<button type="button" class="btn small launch-btn" data-action="task-launch" data-key="{{ project.key }}" data-task-id="{{ task.id }}" title="{{ task.launch_title or task.launch }}">{% if task.launch_kind == "template" %}<i class="fa-regular fa-file-lines" aria-hidden="true"></i>{% else %}<i class="fa-solid fa-play" aria-hidden="true"></i>{% endif %} {{ task.launch_label }}</button>{% endif %}{{ macros.track_btn(task) }}</div>
+            <div class="task-launch">{% if task.launch %}<button type="button" class="btn small launch-btn" data-action="task-launch" data-key="{{ project.key }}" data-task-id="{{ task.id }}" title="{{ task.launch_title or task.launch }}">{% if task.launch_kind == "template" %}<i class="fa-regular fa-file-lines" aria-hidden="true"></i>{% else %}<i class="fa-solid fa-play" aria-hidden="true"></i>{% endif %} {{ task.launch_label }}</button>{% endif %}{% if task.email_action %}<button type="button" class="btn small launch-btn" data-action="task-email" data-key="{{ project.key }}" data-task-id="{{ task.id }}" title="Open a pre-filled Outlook e-mail to review and send"><i class="fa-regular fa-envelope" aria-hidden="true"></i> {{ task.email_label }}</button>{% endif %}{{ macros.track_btn(task) }}</div>
             <div class="task-meta">
               <span class="nowrap">{{ task.due or "" }}{% if task.override_due %}<span class="small muted"> (override)</span>{% elif task.milestone and task.due_source and task.due %}<span class="small muted" title="Where this date came from"> ({{ task.due_label or task.due_source }})</span>{% elif task.due_label %}<span class="small muted"> ({{ task.due_label }})</span>{% endif %}</span>
               {{ macros.status_pill(task.status) }}
@@ -282,6 +283,28 @@
     </section>
 
     <section class="panel">
+      <div class="panel-head"><h2>Custom parts</h2><span class="small muted">{{ custom_parts|length }}</span></div>
+      {% if custom_parts %}
+      <table class="ts-table custom-parts">
+        <thead><tr><th>Part number</th><th>APE ID</th><th>Name</th><th>Qty</th><th>SO status</th></tr></thead>
+        <tbody>
+          {% for part in custom_parts %}
+          <tr>
+            <td>{{ part.part_number }}</td>
+            <td>{{ part.ape_id or "" }}</td>
+            <td>{{ part.name or "" }}</td>
+            <td>{{ part.qty if part.qty is not none else "" }}</td>
+            <td>{{ part.so_status or "" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted small">No custom parts yet - run the CPR check in WireDiagramBuilder</p>
+      {% endif %}
+    </section>
+
+    <section class="panel">
       {% include "_gantt.html" %}
     </section>
 
@@ -316,6 +339,9 @@
             </select>
             {% endif %}
             <div class="small muted file-name">{% if row.error %}{{ row.error }}{% elif row.file %}{{ row.file }}{% if not row.exists %} (not created yet){% endif %}{% endif %}</div>
+            {% if row.parts %}
+            <div class="small muted">{% for part in row.parts %}<div>{{ part.file }}{% if not part.exists %} (not created yet){% endif %}</div>{% endfor %}</div>
+            {% endif %}
           </div>
           {% if row.item and not row.error %}
           <button type="button" class="btn small" data-action="project-file-open" data-key="{{ project.key }}" data-item="{{ row.item }}">{% if row.exists %}Open{% else %}Create{% endif %}</button>

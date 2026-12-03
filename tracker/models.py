@@ -64,6 +64,7 @@ class Project:
     tasks: list[Task] = field(default_factory=list)
     triggers: dict[str, date] = field(default_factory=dict)
     schedule_source: str = ""
+    test_date: str = ""
     schedule_mine: bool | None = None
     schedule_project: str = ""
     schedule_unlinked: bool = False

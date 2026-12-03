@@ -325,6 +325,28 @@ class HubAppTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, url)
         self.assertEqual(self.client.get("/p/missing", headers=HOST).status_code, 404)
 
+    def test_project_page_shows_custom_parts(self):
+        text = self.note.read_text(encoding="utf-8").replace(
+            'team: ["A B"]\n',
+            'team: ["A B"]\ncustom_parts:\n- part_number: \'0207852-001\'\n'
+            '  ape_id: \'APE-48502-001\'\n  name: \'ADAPTER, CE SPIN COLUMN, STAR23\'\n'
+            '  qty: 2\n  so_status: \'Match\'\n',
+        )
+        self.note.write_text(text, encoding="utf-8")
+        page = self.client.get("/p/0207000", headers=HOST).get_data(as_text=True)
+        self.assertIn('class="ts-table custom-parts"', page)
+        self.assertIn("<td>0207852-001</td>", page)
+        self.assertIn("<td>APE-48502-001</td>", page)
+        self.assertIn("<td>ADAPTER, CE SPIN COLUMN, STAR23</td>", page)
+        self.assertIn("<td>2</td>", page)
+        self.assertIn("<td>Match</td>", page)
+
+    def test_project_page_without_custom_parts(self):
+        page = self.client.get("/p/0207000", headers=HOST).get_data(as_text=True)
+        self.assertIn(
+            "No custom parts yet - run the CPR check in WireDiagramBuilder", page
+        )
+
     def test_post_requires_token_and_origin(self):
         self.assertEqual(self.post("/api/rerun", {}, token="wrong").status_code, 403)
         self.assertEqual(

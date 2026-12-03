@@ -15,6 +15,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tracker import dashboard, extract, locking, matcher, notes
+from tracker import project_context
 from tracker import projects as projects_mod
 from tracker import rules as rules_mod
 from tracker import settings as settings_mod
@@ -760,6 +761,12 @@ def milestone_rows(rules: dict, schedule: list[dict] | None) -> dict[str, dict]:
     return found
 
 
+def schedule_test_date(rules: dict, mpp_rows: list[dict] | None) -> str:
+    row = milestone_rows(rules, mpp_rows).get("ms_testing") or {}
+    start = iso_date(str(row.get("start") or "")[:10])
+    return start.isoformat() if start else ""
+
+
 def add_team_fields(cfg: dict, snapshot: dict, schedule_matches: dict) -> None:
     """Schedule window, PM and owner-mismatch flags per project, for the team status and the dashboard."""
     for row in snapshot.get("projects") or []:
@@ -1285,6 +1292,20 @@ def migrate_user_links(projects: list[Project], stored_state: dict, dry_run: boo
     return migrated, messages
 
 
+def parts_request_link(project: Project) -> str:
+    """SharePoint URL from the PartsListHelper hand-off, when the project has one."""
+    folder = str(project.folder or "")
+    if not folder:
+        return ""
+    try:
+        data_dir = project_context.resolve_data_dir(folder)[0]
+        data = project_context.read_json(data_dir / "parts_request.json") or {}
+    except (OSError, project_context.ContextError):
+        return ""
+    url = str(data.get("sharepoint_url") or "").strip()
+    return url if url.lower().startswith(("http://", "https://")) else ""
+
+
 def note_link_fields(project: Project, row: dict, expected: list[str]) -> dict:
     """Typed links and missing-link flags taken from the project note, which is the master copy."""
     data: dict = {}
@@ -1294,7 +1315,12 @@ def note_link_fields(project: Project, row: dict, expected: list[str]) -> dict:
         except OSError:
             data = {}
     if not data:
-        return {"other_links": {}, "na_links": [], "missing_links": notes.missing_links(row, expected)}
+        return {
+            "other_links": {},
+            "na_links": [],
+            "missing_links": notes.missing_links(row, expected),
+            "custom_parts": [],
+        }
 
     def value(key):
         raw = data.get(key)
@@ -1318,6 +1344,10 @@ def note_link_fields(project: Project, row: dict, expected: list[str]) -> dict:
             if notes.is_not_applicable(data.get(key))
         ],
         "missing_links": notes.missing_links(data, expected),
+        "custom_parts": [
+            part for part in (data.get("custom_parts") or [])
+            if isinstance(part, dict) and part.get("part_number")
+        ],
     }
 
 
@@ -1422,6 +1452,9 @@ def build_snapshot(
             },
             expected,
         )
+        parts_link = parts_request_link(project)
+        if parts_link and "Parts Request" not in (link_fields.get("other_links") or {}):
+            link_fields["other_links"]["Parts Request"] = parts_link
         rows.append(
             {
                 **archived_extra,
@@ -1429,6 +1462,7 @@ def build_snapshot(
                 "name": project.name,
                 "folder": project.folder,
                 "note_path": project.note_path,
+                "custom_parts": list(link_fields.get("custom_parts") or []),
                 "customer": project.customer,
                 "project_no": project.project_no,
                 "so": list(project.so),
@@ -1442,6 +1476,7 @@ def build_snapshot(
                 "assigned": project.assigned,
                 "ship_date": ship_date,
                 "ship_source": ship_source,
+                "test_date": project.test_date,
                 "sheet": sheet_row,
                 "sheet_mismatch": sheet_mismatch,
                 "schedule_source": project.schedule_source,
@@ -1754,6 +1789,7 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             str((sheet_matches.get(project.key) or {}).get("pm_name") or ""),
         )
         mpp_rows = ms_project.schedule_rows(sp) if sp else []
+        project.test_date = schedule_test_date(rules, mpp_rows)
         schedule, schedule_source = pick_schedule(
             rules, mpp_rows, email_rows, bool((cfg.get("ms_project") or {}).get("authoritative", True))
         )

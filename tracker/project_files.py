@@ -24,14 +24,20 @@ import shutil
 import secrets
 from pathlib import Path
 
-from . import matcher, notes
+from . import docx_fill, matcher, notes, project_context
 
 NONE = "none"
 NONE_LABEL = "None"
 TOKEN_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 VERSION_RE = re.compile(r"[vV](\d+(?:\.\d+)*)")
 DUPLICATE_RE = re.compile(r"\s\(\d+\)$")
-TOKEN_NAMES = {"ident": "SO/QTE number", "so": "SO number", "qte": "QTE number", "project_no": "project number"}
+TOKEN_NAMES = {
+    "ident": "SO/QTE number",
+    "so": "SO number",
+    "qte": "QTE number",
+    "project_no": "project number",
+    "part_number": "020 part number",
+}
 
 
 def templates_root(cfg: dict) -> Path:
@@ -45,7 +51,7 @@ def specs(cfg: dict) -> tuple[list[dict], dict[str, dict]]:
         legacy = str(cfg.get("time_estimate_template") or "").strip()
         if not legacy:
             return [], {}
-        item = {"id": "time_estimate", "label": "TimeEstimates", "source": legacy, "name": "TimeEstimates {ident}", "group": ""}
+        item = {"id": "time_estimate", "label": "TimeEstimates", "source": legacy, "name": "TimeEstimates {ident}", "group": "", "per_part": False, "part_name": "", "fill": {}}
         return [item], {}
     items = []
     seen = set()
@@ -63,6 +69,9 @@ def specs(cfg: dict) -> tuple[list[dict], dict[str, dict]]:
                 "source": str(entry.get("source")).strip(),
                 "name": str(entry.get("name") or "").strip(),
                 "group": str(entry.get("group") or "").strip(),
+                "per_part": bool(entry.get("per_part", False)),
+                "part_name": str(entry.get("part_name") or "").strip(),
+                "fill": entry.get("fill") if isinstance(entry.get("fill"), dict) else {},
             }
         )
     groups: dict[str, dict] = {}
@@ -205,6 +214,75 @@ def ensure_file(cfg: dict, item: dict, folder: str | Path, tokens: dict) -> tupl
     return target, True
 
 
+def custom_parts(frontmatter: dict | None) -> list[dict]:
+    """020 parts from the note's custom_parts, de-duplicated by part number, in note order."""
+    data = frontmatter if isinstance(frontmatter, dict) else {}
+    parts: list[dict] = []
+    seen: set[str] = set()
+    for entry in data.get("custom_parts") or []:
+        if not isinstance(entry, dict):
+            continue
+        number = str(entry.get("part_number") or "").strip()
+        if not number or not project_context.is_custom_part_number(number):
+            continue
+        key = project_context.normalize_pn(number)
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append({"part_number": number, "name": str(entry.get("name") or "").strip()})
+    return parts
+
+
+def part_tokens(tokens: dict, part: dict) -> dict:
+    values = dict(tokens or {})
+    values["part_number"] = str((part or {}).get("part_number") or "").strip()
+    values["part_description"] = str((part or {}).get("name") or "").strip()
+    return values
+
+
+def part_dest_name(item: dict, tokens: dict, part: dict) -> str:
+    pattern = item.get("part_name") or item["name"]
+    return dest_name(dict(item, name=pattern), part_tokens(tokens, part))
+
+
+def ensure_part_file(cfg: dict, item: dict, folder: str | Path, tokens: dict, part: dict) -> tuple[Path, bool]:
+    """Path of one 020 part's copy, filled from the part before it is linked into place. Never overwrites."""
+    folder = Path(folder)
+    if not notes.lp(folder).is_dir():
+        raise FileNotFoundError("project folder not found: %s" % folder)
+    name = part_dest_name(item, tokens, part)
+    existing = find_existing(folder, name)
+    if existing is not None:
+        return existing, False
+    source = find_source(cfg, item)
+    target = folder / name
+    tmp = folder / ("%s.%s.tmp" % (name, secrets.token_hex(4)))
+    try:
+        shutil.copy2(notes.lp(source), notes.lp(tmp))
+        labels = item.get("fill") or {}
+        fields = []
+        number = str((part or {}).get("part_number") or "").strip()
+        description = str((part or {}).get("name") or "").strip()
+        if labels.get("part_number"):
+            fields.append(("part_number", str(labels["part_number"]), number))
+        if labels.get("description") and description:
+            fields.append(("description", str(labels["description"]), description))
+        if fields:
+            docx_fill.fill(tmp, fields)
+        try:
+            os.link(notes.lp(tmp), notes.lp(target))
+        except FileExistsError:
+            return target, False
+        except OSError:
+            if notes.lp(target).exists():
+                return target, False
+            os.replace(notes.lp(tmp), notes.lp(target))
+    finally:
+        if notes.lp(tmp).exists():
+            os.remove(notes.lp(tmp))
+    return target, True
+
+
 def validate_choices(cfg: dict, choices: dict | None) -> tuple[dict[str, str], list[str]]:
     """Normalise {group: item id | label | "none"}; every group must be answered."""
     _items, groups = specs(cfg)
@@ -292,7 +370,26 @@ def status(cfg: dict, folder: str | Path, tokens: dict, frontmatter: dict | None
         except ValueError as exc:
             return {"item": item["id"], "file": "", "exists": False, "error": str(exc)}
         existing = find_existing(Path(folder), name) if str(folder or "") else None
-        return {"item": item["id"], "file": existing.name if existing else name, "exists": existing is not None, "error": ""}
+        row = {"item": item["id"], "file": existing.name if existing else name, "exists": existing is not None, "error": ""}
+        if item.get("per_part"):
+            parts = []
+            for part in custom_parts(frontmatter):
+                try:
+                    part_name = part_dest_name(item, tokens, part)
+                except ValueError:
+                    continue
+                found = find_existing(Path(folder), part_name) if str(folder or "") else None
+                parts.append(
+                    {
+                        "part_number": part["part_number"],
+                        "name": part["name"],
+                        "file": found.name if found else part_name,
+                        "exists": found is not None,
+                    }
+                )
+            if parts:
+                row["parts"] = parts
+        return row
 
     for item in items:
         if not item["group"]:

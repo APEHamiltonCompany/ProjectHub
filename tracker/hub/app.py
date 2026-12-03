@@ -22,6 +22,7 @@ from markupsafe import Markup, escape
 from tracker import backup as backup_mod
 from tracker import importer
 from tracker import locking, matcher, notes
+from tracker import project_context
 from tracker import project_files
 from tracker import projects as projects_mod
 from tracker import rules as rules_mod
@@ -30,6 +31,7 @@ from tracker import state as state_mod
 from tracker import support_email as support_mod
 from tracker import team as team_mod
 from tracker import tracker as tracker_mod
+from tracker.hub import project_handoff
 from tracker.hub import tasks as tasks_mod
 from tracker.hub import timesheet as timesheet_mod
 from tracker.hub.note_cache import NoteCache
@@ -173,7 +175,7 @@ def _is_http(url: str) -> bool:
 
 def _launch_keys(task_id: str) -> tuple[str, ...]:
     if task_id.startswith("p") and "-" in task_id:
-        return (task_id, task_id.split("-", 1)[1])
+        return (task_id, task_id.rsplit("-", 1)[1])
     return (task_id,)
 
 
@@ -200,6 +202,22 @@ def _template_label(name: str, spec: dict) -> str:
 
 def _template_title(spec: dict) -> str:
     return "%s \u2192 %s" % (str(spec.get("source") or ""), str(spec.get("name") or ""))
+
+
+def tool_path(spec) -> str:
+    if isinstance(spec, dict):
+        return str(spec.get("path") or "").strip()
+    return str(spec or "").strip()
+
+
+def tool_args(spec) -> list[str]:
+    if not isinstance(spec, dict):
+        return []
+    return [str(item) for item in spec.get("args") or []]
+
+
+def tool_needs_context(name: str, spec) -> bool:
+    return str(name or "").strip() == "parts_list_helper" or bool(isinstance(spec, dict) and spec.get("project_context"))
 
 
 def _ref_buckets(ref: str) -> tuple[list[str], list[str]]:
@@ -262,8 +280,9 @@ def email_opener(kind: str, target: str) -> None:
     os.startfile(target)
 
 
-def launcher(target: str) -> None:
-    text = str(target or "")
+def launcher(target) -> None:
+    argv = [str(item) for item in target] if isinstance(target, (list, tuple)) else None
+    text = argv[0] if argv else str(target or "")
     if _is_http(text):
         webbrowser.open(text)
         return
@@ -271,7 +290,7 @@ def launcher(target: str) -> None:
     before = winfocus.top_windows()
     if path.suffix.lower() in (".exe", ".bat", ".cmd"):
         proc = subprocess.Popen(
-            [text],
+            argv or [text],
             cwd=str(path.parent),
             creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
         )
@@ -328,7 +347,7 @@ def create_app(
         lifecycle.append("Completion")
     trigger_ids = {trigger.get("id") for trigger in rules.get("triggers") or []}
     template_launch = {
-        str(step["id"]): str(step.get("launch") or "")
+        str(step["id"]): dict(step)
         for step in rules.get("workflow") or []
         if step.get("id")
     }
@@ -520,7 +539,7 @@ def create_app(
         if not text:
             return ""
         if text.startswith("tool:"):
-            text = str((cfg.get("tools") or {}).get(text[5:].strip()) or "").strip()
+            text = tool_path((cfg.get("tools") or {}).get(text[5:].strip()))
             if not text:
                 return ""
         elif text.startswith("file:"):
@@ -561,13 +580,13 @@ def create_app(
             "launch_title": _template_title(spec if isinstance(spec, dict) else {}),
         }
 
-    def launch_target(key: str, task_id: str, frontmatter: dict | None = None) -> str:
+    def launch_step(key: str, task_id: str, frontmatter: dict | None = None) -> dict:
         if not task_id:
-            return ""
+            return {}
         if not key and task_id.startswith(tasks_mod.MANUAL_PREFIX):
             if frontmatter is None:
                 frontmatter = task_note_frontmatter(task_id)
-            return resolve_launch((frontmatter or {}).get("launch") or "")
+            return {"launch": (frontmatter or {}).get("launch") or "", "launch_args": [], "source": ""}
         if frontmatter is None:
             frontmatter = {}
             project = project_by_key(key) if key else None
@@ -578,14 +597,66 @@ def create_app(
                 frontmatter = data if isinstance(data, dict) else {}
         overrides = frontmatter.get("task_launch") if isinstance(frontmatter, dict) else None
         keys = _launch_keys(task_id)
+        template_step = {}
+        for candidate in keys:
+            step = template_launch.get(candidate)
+            if step and step.get("launch"):
+                template_step = step
+                break
+        action = template_step.get("email_action")
         if isinstance(overrides, dict):
             for candidate in keys:
                 if candidate in overrides:
-                    return resolve_launch(overrides.get(candidate) or "")
-        for candidate in keys:
-            if template_launch.get(candidate):
-                return resolve_launch(template_launch[candidate])
-        return ""
+                    return {
+                        "launch": overrides.get(candidate) or "",
+                        "launch_args": [],
+                        "email_action": action,
+                        "source": "project",
+                    }
+        if template_step:
+            return {
+                "launch": template_step.get("launch") or "",
+                "launch_args": [str(item) for item in template_step.get("launch_args") or []],
+                "email_action": action,
+                "source": "template",
+            }
+        return {}
+
+    def launch_target(key: str, task_id: str, frontmatter: dict | None = None) -> str:
+        return resolve_launch(launch_step(key, task_id, frontmatter).get("launch") or "")
+
+    def tool_argv(name: str, extra: list[str], tokens: dict) -> list[str]:
+        spec = (cfg.get("tools") or {}).get(str(name or "").strip())
+        path = tool_path(spec)
+        if not path:
+            raise LookupError("tool not configured: %s" % name)
+        args = tool_args(spec) + [str(item) for item in extra or []]
+        return [path] + [fill_tokens(item, tokens) for item in args]
+
+    def launch_argv(key: str, task_id: str) -> object:
+        step = launch_step(key, task_id)
+        target = resolve_launch(step.get("launch") or "")
+        raw = str(step.get("launch") or "").strip()
+        if not target or not raw.startswith("tool:"):
+            return target
+        extra = step.get("launch_args") or [] if step.get("source") == "template" else []
+        argv = tool_argv(raw[5:].strip(), extra, template_tokens(key, task_id))
+        return argv if len(argv) > 1 else target
+
+    def write_handoff(key: str, launch: str) -> None:
+        raw = str(launch or "").strip()
+        if not key or not raw.startswith("tool:"):
+            return
+        name = raw[5:].strip()
+        if not tool_needs_context(name, (cfg.get("tools") or {}).get(name)):
+            return
+        project = project_by_key(key)
+        if not project:
+            return
+        try:
+            project_handoff.write_project_json(project)
+        except (OSError, project_context.ContextError) as exc:
+            app.logger.warning("project.json hand-off failed for %s: %s", key, exc)
 
     def template_spec(name: str) -> dict:
         spec = (cfg.get("file_templates") or {}).get(str(name or "").strip())
@@ -729,7 +800,7 @@ def create_app(
                 data[group_id] = label
                 notes.write_text(path, notes.dump_frontmatter(data) + body, newline, bom, encoding)
 
-    def open_project_file(key: str, name: str) -> dict:
+    def open_project_file(key: str, name: str, parts=None) -> dict:
         """Open a project file (an item id or a group id), copying it from the template if missing."""
         project = project_by_key(key)
         if project is None:
@@ -751,10 +822,63 @@ def create_app(
             current = project_files.read_choices(cfg, project_frontmatter(project)).get(item["group"])
             if current != item["id"]:
                 save_file_choice(project, item["group"], item["id"])
-        path, created = project_files.ensure_file(cfg, item, project.get("folder") or "", project_file_tokens(project))
+        folder = project.get("folder") or ""
+        tokens = project_file_tokens(project)
         opener = app.config.get("LAUNCHER") or launcher
+        if item.get("per_part"):
+            available = project_files.custom_parts(project_frontmatter(project))
+            if not available:
+                path, created = project_files.ensure_file(cfg, item, folder, tokens)
+                opener(str(path))
+                return {
+                    "launched": str(path),
+                    "created": [str(path)] if created else [],
+                    "existing": [] if created else [str(path)],
+                    "hint": "No 020 custom parts in the project note - run the CPR check in WireDiagramBuilder to prefill",
+                }
+            if parts is None:
+                if len(available) == 1:
+                    chosen = available
+                else:
+                    error = ValueError("Choose the 020 parts to generate")
+                    error.choose_parts = [
+                        {
+                            "part_number": part["part_number"],
+                            "name": part["name"],
+                            "exists": part_exists(item, folder, tokens, part),
+                        }
+                        for part in available
+                    ]
+                    raise error
+            else:
+                wanted = [str(value).strip() for value in parts] if isinstance(parts, (list, tuple)) else []
+                if not wanted:
+                    raise ValueError("Select at least one part")
+                by_number = {project_context.normalize_pn(part["part_number"]): part for part in available}
+                chosen = []
+                for value in wanted:
+                    part = by_number.get(project_context.normalize_pn(value))
+                    if part is None:
+                        raise ValueError("unknown part: %s" % value)
+                    chosen.append(part)
+            created, existing, launched = [], [], []
+            for part in chosen:
+                path, made = project_files.ensure_part_file(cfg, item, folder, tokens, part)
+                (created if made else existing).append(str(path))
+                launched.append(str(path))
+            for path in launched:
+                opener(path)
+            return {"launched": launched[0], "created": created, "existing": existing}
+        path, created = project_files.ensure_file(cfg, item, folder, tokens)
         opener(str(path))
         return {"launched": str(path), "created": [str(path)] if created else [], "existing": [] if created else [str(path)]}
+
+    def part_exists(item: dict, folder: str, tokens: dict, part: dict) -> bool:
+        try:
+            name = project_files.part_dest_name(item, tokens, part)
+        except ValueError:
+            return False
+        return bool(name and folder and project_files.find_existing(Path(folder), name))
 
     def make_from_template(name: str, key: str, task_id: str) -> dict:
         spec = template_spec(name)
@@ -1311,19 +1435,36 @@ def create_app(
             row["needs_date"] = bool(row.get("mandatory")) and mark == " " and due is None
             return row
 
+        def email_ready(key: str, action: dict) -> bool:
+            name = str(action.get("tool") or "").strip()
+            if not name or not tool_path((cfg.get("tools") or {}).get(name)):
+                return False
+            requires = str(action.get("requires") or "").strip()
+            if not requires:
+                return True
+            project = project_by_key(key) if key else None
+            folder = str((project or {}).get("folder") or "")
+            if not folder:
+                return False
+            return notes.lp(Path(folder) / requires).is_file()
+
         def launch_fields(key: str, task_id: str, overrides: dict) -> dict:
-            target = launch_target(key, task_id, {"task_launch": overrides})
+            step = launch_step(key, task_id, {"task_launch": overrides})
+            target = resolve_launch(step.get("launch") or "")
             if task_id and any(candidate in overrides for candidate in _launch_keys(task_id)):
                 source = "project"
             elif target:
                 source = "template"
             else:
                 source = ""
+            action = step.get("email_action") if isinstance(step.get("email_action"), dict) else {}
             return {
                 "launch": target,
                 "launch_label": launch_label_for(target),
                 "launch_source": source,
                 **launch_meta(target),
+                "email_action": bool(action) and email_ready(key, action),
+                "email_label": str(action.get("label") or "E-mail"),
             }
 
         note_cache.prefetch(
@@ -1910,6 +2051,14 @@ def create_app(
                 }
             )
         links = project_links(project, state)
+        try:
+            frontmatter = project_frontmatter(project)
+        except OSError:
+            frontmatter = {}
+        custom_parts = [
+            part for part in (frontmatter.get("custom_parts") or [])
+            if isinstance(part, dict) and part.get("part_number")
+        ]
         return render_template(
             "project.html",
             project=project,
@@ -1920,8 +2069,9 @@ def create_app(
             note=view,
             files=files,
             project_file_rows=project_files.status(
-                cfg, project.get("folder") or "", project_file_tokens(project), project_frontmatter(project)
+                cfg, project.get("folder") or "", project_file_tokens(project), frontmatter
             ),
+            custom_parts=custom_parts,
             emails=emails,
             ship=ship,
             ship_days=(ship - today).days if ship else None,
@@ -3668,18 +3818,21 @@ def create_app(
         payload = request.get_json(silent=True) or {}
         key = str(payload.get("key") or "")
         task_id = str(payload.get("task_id") or "")
-        target = launch_target(key, task_id)
+        step = launch_step(key, task_id)
+        target = resolve_launch(step.get("launch") or "")
         if not target:
             return jsonify({"error": "no shortcut for this task"}), 404
         if target.startswith("file:"):
             try:
-                result = open_project_file(key, target[5:].strip())
+                result = open_project_file(key, target[5:].strip(), payload.get("parts"))
             except (LookupError, FileNotFoundError) as exc:
                 return jsonify({"error": str(exc)}), 404
             except ValueError as exc:
                 body = {"error": str(exc)}
                 if getattr(exc, "group", None):
                     body["choose"] = exc.group
+                if getattr(exc, "choose_parts", None):
+                    body["choose_parts"] = exc.choose_parts
                 return jsonify(body), 400
             except OSError as exc:
                 return jsonify({"error": str(exc)}), 500
@@ -3696,12 +3849,50 @@ def create_app(
             return jsonify(result)
         if not _is_http(target) and not notes.lp(target).exists():
             return jsonify({"error": "not found: %s" % target}), 404
+        try:
+            argv = launch_argv(key, task_id)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except LookupError as exc:
+            return jsonify({"error": str(exc)}), 404
+        write_handoff(key, step.get("launch") or "")
         opener = app.config.get("LAUNCHER") or launcher
         try:
-            opener(target)
+            opener(argv)
         except OSError as exc:
             return jsonify({"error": str(exc)}), 500
         return jsonify({"launched": target})
+
+    @app.post("/api/task/email")
+    def api_task_email():
+        payload = request.get_json(silent=True) or {}
+        key = str(payload.get("key") or "")
+        task_id = str(payload.get("task_id") or "")
+        step = launch_step(key, task_id)
+        action = step.get("email_action") if isinstance(step.get("email_action"), dict) else {}
+        if not action:
+            return jsonify({"error": "no e-mail action for this task"}), 404
+        name = str(action.get("tool") or "").strip()
+        path = tool_path((cfg.get("tools") or {}).get(name))
+        if not path:
+            return jsonify({"error": "tool not configured: %s" % name}), 404
+        requires = str(action.get("requires") or "").strip()
+        if requires:
+            project = project_by_key(key) if key else None
+            folder = str((project or {}).get("folder") or "")
+            if not folder or not notes.lp(Path(folder) / requires).is_file():
+                return jsonify({"error": "not found: %s" % requires}), 404
+        try:
+            argv = tool_argv(name, action.get("args") or [], template_tokens(key, task_id))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        write_handoff(key, "tool:%s" % name)
+        opener = app.config.get("LAUNCHER") or launcher
+        try:
+            opener(argv)
+        except OSError as exc:
+            return jsonify({"error": str(exc)}), 500
+        return jsonify({"launched": path})
 
     @app.post("/api/projects/stage")
     def api_projects_stage():
@@ -4293,11 +4484,16 @@ def create_app(
     def api_project_file_open():
         payload = request.get_json(silent=True) or {}
         try:
-            result = open_project_file(str(payload.get("key") or ""), str(payload.get("item") or ""))
+            result = open_project_file(
+                str(payload.get("key") or ""), str(payload.get("item") or ""), payload.get("parts")
+            )
         except (LookupError, FileNotFoundError) as exc:
             return jsonify({"error": str(exc)}), 404
         except ValueError as exc:
-            return jsonify({"error": str(exc)}), 400
+            body = {"error": str(exc)}
+            if getattr(exc, "choose_parts", None):
+                body["choose_parts"] = exc.choose_parts
+            return jsonify(body), 400
         except OSError as exc:
             return jsonify({"error": str(exc)}), 500
         return jsonify(result)

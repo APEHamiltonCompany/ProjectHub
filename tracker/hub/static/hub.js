@@ -728,6 +728,7 @@
     if (action === "due-clear") { return clearDue(target); }
     if (action === "due-toggle") { return toggleDue(target); }
     if (action === "task-launch") { return launchTask(target); }
+    if (action === "task-email") { return emailTask(target); }
     if (action === "project-file-open") { return openProjectFile(target); }
     if (action === "stage-bulk") { return bulkStage(target); }
     if (action === "archive-selected") { return archiveSelected(target); }
@@ -1197,6 +1198,15 @@
       }
     }).catch(function (error) {
       busy(button, false);
+      if (error && error.data && error.data.choose_parts) {
+        return askPartChoice(button, error.data.choose_parts, function (chosen) {
+          return post("/api/projects/files/open", {
+            key: button.getAttribute("data-key"),
+            item: button.getAttribute("data-item"),
+            parts: chosen
+          });
+        });
+      }
       fail(error);
     });
   }
@@ -1658,6 +1668,21 @@
     });
   }
 
+  function launchOpened(button, data) {
+    busy(button, false);
+    var created = (data && data.created) || [];
+    var existing = (data && data.existing) || [];
+    if (data && data.hint) {
+      toast(data.hint, 12000);
+    } else if (created.length) {
+      toast("Created " + fileName(created[0]));
+    } else if (existing.length) {
+      toast("Opened existing " + fileName(existing[0]));
+    } else {
+      toast("Opened");
+    }
+  }
+
   function launchTask(button) {
     var label = button.textContent.replace(/\u25B6|\uD83D\uDCC4/g, "").trim();
     busy(button, true);
@@ -1666,19 +1691,27 @@
       key: button.getAttribute("data-key"),
       task_id: button.getAttribute("data-task-id")
     }).then(function (data) {
-      busy(button, false);
-      var created = (data && data.created) || [];
-      var existing = (data && data.existing) || [];
-      if (created.length) {
-        toast("Created " + fileName(created[0]));
-      } else if (existing.length) {
-        toast("Opened existing " + fileName(existing[0]));
-      } else {
-        toast("Opened");
-      }
+      launchOpened(button, data);
     }).catch(function (error) {
       busy(button, false);
+      if (error && error.data && error.data.choose_parts) { return askPartChoice(button, error.data.choose_parts); }
       if (error && error.data && error.data.choose) { return askFileChoice(button, error.data.choose); }
+      fail(error);
+    });
+  }
+
+  function emailTask(button) {
+    var label = button.textContent.replace(/\u25B6|\uD83D\uDCC4/g, "").trim();
+    busy(button, true);
+    toast("Opening " + label + "\u2026");
+    post("/api/task/email", {
+      key: button.getAttribute("data-key"),
+      task_id: button.getAttribute("data-task-id")
+    }).then(function () {
+      busy(button, false);
+      toast("Opened");
+    }).catch(function (error) {
+      busy(button, false);
       fail(error);
     });
   }
@@ -1708,6 +1741,96 @@
     button.insertAdjacentElement("afterend", select);
     select.focus();
     toast("Choose a " + group.label.toLowerCase() + " to open");
+  }
+
+  function askPartChoice(button, parts, send) {
+    var old = document.getElementById("part-choice-modal");
+    if (old) { old.remove(); }
+    var modal = document.createElement("div");
+    modal.id = "part-choice-modal";
+    modal.className = "modal";
+    var card = document.createElement("div");
+    card.className = "modal-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", "020 parts");
+    var head = document.createElement("div");
+    head.className = "modal-head";
+    var title = document.createElement("h2");
+    title.textContent = "020 parts";
+    head.appendChild(title);
+    card.appendChild(head);
+    var boxes = [];
+    var allRow = document.createElement("label");
+    allRow.className = "check-field";
+    var allBox = document.createElement("input");
+    allBox.type = "checkbox";
+    allBox.checked = true;
+    allRow.appendChild(allBox);
+    allRow.appendChild(document.createTextNode("Select all"));
+    card.appendChild(allRow);
+    parts.forEach(function (part) {
+      var row = document.createElement("label");
+      row.className = "check-field";
+      var box = document.createElement("input");
+      box.type = "checkbox";
+      box.value = part.part_number;
+      box.checked = true;
+      boxes.push(box);
+      row.appendChild(box);
+      row.appendChild(document.createTextNode(
+        part.part_number + " \u2014 " + (part.name || "") + (part.exists ? " (exists)" : "")
+      ));
+      card.appendChild(row);
+    });
+    var foot = document.createElement("div");
+    foot.className = "modal-foot";
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn";
+    cancel.textContent = "Cancel";
+    var generate = document.createElement("button");
+    generate.type = "button";
+    generate.className = "btn primary";
+    generate.textContent = "Generate";
+    foot.appendChild(cancel);
+    foot.appendChild(generate);
+    card.appendChild(foot);
+    modal.appendChild(card);
+    document.body.appendChild(modal);
+    allBox.addEventListener("change", function () {
+      boxes.forEach(function (box) { box.checked = allBox.checked; });
+    });
+    function onKey(event) {
+      if (event.key === "Escape") { close(); }
+    }
+    function close() {
+      document.removeEventListener("keydown", onKey);
+      modal.remove();
+    }
+    cancel.addEventListener("click", close);
+    modal.addEventListener("click", function (event) {
+      if (event.target === modal) { close(); }
+    });
+    document.addEventListener("keydown", onKey);
+    generate.addEventListener("click", function () {
+      var chosen = boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
+      if (!chosen.length) { toast("Select at least one part"); return; }
+      busy(generate, true);
+      var request = send ? send(chosen) : post("/api/task/launch", {
+        key: button.getAttribute("data-key"),
+        task_id: button.getAttribute("data-task-id"),
+        parts: chosen
+      });
+      request.then(function (data) {
+        close();
+        launchOpened(button, data);
+      }).catch(function (error) {
+        busy(generate, false);
+        fail(error);
+      });
+    });
+    generate.focus();
   }
 
   function setLaunch(button) {
