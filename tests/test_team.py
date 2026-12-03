@@ -394,6 +394,32 @@ class HubTeamTests(TeamBase):
         self.assertNotIn(b"team-reassign-box", page.data)
         self.assertNotIn(b'data-action="team-reassign"', page.data)
 
+    def test_reassign_from_project_page(self):
+        team.publish(self.cfg("New Owner"), snapshot(), {}, TODAY)
+        team.publish(self.cfg("Old Owner"), snapshot(), {}, TODAY)
+        folder = self.root / "vault_old" / "Acme SO-1"
+        folder.mkdir(parents=True)
+        app = self.make_app(self.cfg("Old Owner"))
+        (self.root / "snapshot.json").write_text(json.dumps(snapshot(project("SO-1", str(folder)))), encoding="utf-8")
+        base = "http://127.0.0.1:8765"
+        client = app.test_client()
+        page = client.get("/p/SO-1", base_url=base).get_data(as_text=True)
+        self.assertIn('data-action="project-reassign"', page)
+        self.assertIn('<option value="New Owner">', page)
+        self.assertNotIn('<option value="Old Owner">', page)
+        self.assertIn('href="/team"', page)
+        headers = {"X-Hub-Token": app.config["HUB_TOKEN"], "Origin": base}
+        post = lambda body: client.post("/api/project/reassign", json=body, headers=headers, base_url=base)
+        self.assertEqual(post({"key": "SO-1", "to": "Nobody"}).status_code, 400)
+        response = post({"key": "SO-1", "to": "New Owner"})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        request_ = team.list_requests(self.cfg("New Owner"))[0]
+        self.assertEqual((request_["from"], request_["to"], request_["from_folder"]), ("Old Owner", "New Owner", str(folder)))
+        self.assertEqual(post({"key": "SO-1", "to": "New Owner"}).status_code, 409)
+        page = client.get("/p/SO-1", base_url=base).get_data(as_text=True)
+        self.assertIn("Reassign to New Owner pending", page)
+        self.assertNotIn('data-action="project-reassign"', page)
+
 
 if __name__ == "__main__":
     unittest.main()

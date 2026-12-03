@@ -519,6 +519,138 @@ class ProjectFilesHubTests(unittest.TestCase):
         names = sorted(p.name for p in Path(data["folder"]).iterdir())
         self.assertIn("APE Custom 0201111 Compliance_V1.0.0.docx", names)
 
+    def touch(self, *names):
+        for offset, name in enumerate(names):
+            path = self.folder / name
+            path.write_bytes(b"old")
+            os.utime(path, (time.time() - 1000 + offset, time.time() - 1000 + offset))
+
+    def test_open_uses_pre_hub_file_instead_of_creating(self):
+        self.touch("TimeEstimates_Acme_SO-1.xlsx")
+        response = self.post("/api/projects/files/open", {"key": "0207000", "item": "time_estimate"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["created"], [])
+        self.assertEqual(self.launched, [str(self.folder / "TimeEstimates_Acme_SO-1.xlsx")])
+        self.assertFalse((self.folder / "TimeEstimates SO-1.xlsx").exists())
+
+    def test_several_compliance_pages_ask_which(self):
+        self.touch("APE Custom 0207000-001 Compliance_V1.0.0.docx", "APE Custom 0207000-002 Compliance_V1.0.0.docx")
+        response = self.post("/api/projects/files/open", {"key": "0207000", "item": "project_document"})
+        self.assertEqual(response.status_code, 400)
+        files = [entry["name"] for entry in response.get_json()["choose_files"]]
+        self.assertEqual(len(files), 2)
+        self.assertEqual(self.launched, [])
+        response = self.post("/api/projects/files/open", {"key": "0207000", "item": "project_document", "file": files[1]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.launched, [str(self.folder / files[1])])
+        self.assertIn("project_document: Compliance", self.note.read_text(encoding="utf-8"))
+        response = self.post("/api/projects/files/open", {"key": "0207000", "item": "project_document", "file": "../x.docx"})
+        self.assertEqual(response.status_code, 404)
+
+    def test_create_new_from_picker(self):
+        self.touch("DesignReview_TestMatrix_L1Carrier.pptx", "DesignReview_TestMatrix_L2L3.pptx")
+        self.assertIn("choose_files", self.launch().get_json())
+        self.post("/api/projects/files/choose", {"key": "0207000", "group": "test_matrix", "option": "L2L3"})
+        response = self.post("/api/task/launch", {"key": "0207000", "task_id": "parts_for_testing", "create": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue((self.folder / "DesignReview_TestMatrix_L2L3 SO-1.pptx").is_file())
+
+    def test_single_match_fills_group_choice(self):
+        self.touch("DesignReview_TestMatrix_L2L3.pptx")
+        response = self.launch()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["launched"], str(self.folder / "DesignReview_TestMatrix_L2L3.pptx"))
+        self.assertIn("test_matrix: L2L3", self.note.read_text(encoding="utf-8"))
+
+    def test_link_existing_file(self):
+        self.touch("Test Plan Matrix.pptx", "DesignReview_TestMatrix_L1Carrier.pptx")
+        response = self.post("/api/projects/files/link", {"key": "0207000", "item": "test_matrix", "file": "Test Plan Matrix.pptx"})
+        self.assertEqual(response.status_code, 200)
+        response = self.launch()
+        self.assertEqual(response.get_json()["launched"], str(self.folder / "Test Plan Matrix.pptx"))
+        html = self.app.test_client().get("/p/0207000", headers=HOST).get_data(as_text=True)
+        self.assertIn("(linked)", html)
+        self.assertEqual(self.post("/api/projects/files/link", {"key": "0207000", "item": "test_matrix", "file": "nope.pptx"}).status_code, 404)
+        self.post("/api/projects/files/link", {"key": "0207000", "item": "test_matrix", "file": ""})
+        self.assertNotIn("files:", self.note.read_text(encoding="utf-8"))
+
+    def test_folder_file_open_and_reveal(self):
+        self.touch("notes.txt")
+        revealed = []
+        self.app.config["REVEALER"] = revealed.append
+        self.assertEqual(self.post("/api/projects/folder_file/open", {"key": "0207000", "name": "notes.txt"}).status_code, 200)
+        self.assertEqual(self.launched, [str(self.folder / "notes.txt")])
+        self.post("/api/projects/folder_file/open", {"key": "0207000", "name": "notes.txt", "reveal": True})
+        self.assertEqual(revealed, [str(self.folder / "notes.txt")])
+        (self.root / "secret.txt").write_text("x")
+        for name in ("../secret.txt", "..\\secret.txt", str(self.root / "secret.txt"), "", "missing.txt"):
+            self.assertEqual(self.post("/api/projects/folder_file/open", {"key": "0207000", "name": name}).status_code, 404, name)
+        html = self.app.test_client().get("/p/0207000", headers=HOST).get_data(as_text=True)
+        self.assertIn('data-action="folder-file-open" data-key="0207000" data-name="notes.txt"', html)
+
+    def test_open_folder_goes_through_front_opener(self):
+        opened = []
+        self.app.config["FOLDER_OPENER"] = opened.append
+        response = self.post("/api/open", {"key": "0207000", "what": "folder"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(opened, [str(self.folder)])
+
+
+class MatchRankingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+        self.cfg = {"templates_root": "", "project_files": example_project_files()}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def files(self, *names):
+        for offset, name in enumerate(names):
+            (self.folder / name).write_bytes(b"x")
+            os.utime(self.folder / name, (1000 + offset, 1000 + offset))
+
+    def matches(self, item_id, numbers=("SO-287049",)):
+        item = pf.item_by_id(self.cfg, item_id)
+        return pf.find_matches(self.cfg, item, self.folder, pf.tokens_for("AbbVie", list(numbers)), numbers)
+
+    def test_real_name_styles(self):
+        self.files(
+            "TimeEstimates_[Customer]_[SO#].xlsx",
+            "Time Estimates BlueRock SO-287049.xlsx",
+            "PartsRequestSO#.xlsx",
+            "PartsRequest_AbbVie_SO-287049.xlsx",
+            "LineItemsNeeded_AbbVie_SO-287049.xlsx",
+            "DesignReview_TestMatrix_Abbvie-SO-287049.pptx",
+            "DesignReview_TestMatrix_L2L3.pptx",
+            "APE Custom Part 0207382 Compliance_V1.0.0.docx",
+            "AppsPlan_AbbVie_SO-287049.docx",
+            "Apps Plan Squibb SO-053010.docx",
+            "~$Estimates_AbbVie.xlsx",
+        )
+        self.assertEqual(self.matches("time_estimate"), ["Time Estimates BlueRock SO-287049.xlsx", "TimeEstimates_[Customer]_[SO#].xlsx"])
+        self.assertEqual(self.matches("parts_request"), ["PartsRequest_AbbVie_SO-287049.xlsx", "PartsRequestSO#.xlsx"])
+        self.assertEqual(self.matches("test_matrix_l2l3"), ["DesignReview_TestMatrix_L2L3.pptx"])
+        self.assertEqual(self.matches("test_matrix_l1"), [])
+        self.assertEqual(self.matches("compliance"), ["APE Custom Part 0207382 Compliance_V1.0.0.docx"])
+        self.assertEqual(self.matches("apps_plan"), ["AppsPlan_AbbVie_SO-287049.docx", "Apps Plan Squibb SO-053010.docx"])
+
+    def test_ranking_number_then_version_then_newest(self):
+        self.files(
+            "TimeEstimates_Amgen_QTE-052928_V2.xlsx",
+            "TimeEstimates_Amgen_QTE-052928.xlsx",
+            "TimeEstimates SO-287049.xlsx",
+        )
+        self.assertEqual(
+            self.matches("time_estimate", ("SO-287049", "QTE-052928")),
+            ["TimeEstimates_Amgen_QTE-052928_V2.xlsx", "TimeEstimates SO-287049.xlsx", "TimeEstimates_Amgen_QTE-052928.xlsx"],
+        )
+
+    def test_match_can_be_turned_off(self):
+        self.files("TimeEstimates_x.xlsx")
+        self.cfg["project_files"]["files"][0]["match"] = []
+        self.assertEqual(self.matches("time_estimate"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

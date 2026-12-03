@@ -84,6 +84,9 @@ templates_root: 'R:/APE_AE/TEMPLATES'
 # task to pick it on the project page. The newest version of a source is used (lock files and
 # "(1)" copies are ignored); existing copies are never overwritten.
 # Name tokens: {ident} = SO, else QTE, else project #; {so}; {qte}; {project_no}; {customer}.
+# Buttons open files already in the folder before copying a template: the hub's own name, or
+# any name matching the item's match: patterns (e.g. match: ['Time*Estimate*.xls*']). The six
+# ids below have built-in patterns; match: [] turns matching off. Several matches -> a picker.
 project_files:
   files:
     - {id: time_estimate, label: TimeEstimates, source: 'Time Estimate/TimeEstimates*.xlsx', name: 'TimeEstimates {ident}'}

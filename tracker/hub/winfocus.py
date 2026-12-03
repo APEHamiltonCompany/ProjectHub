@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import time
@@ -145,6 +146,69 @@ def find_launched_window(before: dict[int, int], pid: int | None, timeout: float
             return new[0]
         time.sleep(0.25)
     return None
+
+
+def _same_path(left: str, right: str) -> bool:
+    def norm(value: str) -> str:
+        return os.path.normcase(os.path.normpath(str(value or ""))).rstrip("\\/")
+
+    return bool(left and right) and norm(left) == norm(right)
+
+
+def folder_windows(path: str) -> list[int]:
+    """Handles of Explorer windows currently showing path."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import pythoncom
+        import win32com.client
+    except ImportError:
+        return []
+    pythoncom.CoInitialize()
+    try:
+        found = []
+        for window in win32com.client.Dispatch("Shell.Application").Windows():
+            try:
+                if _same_path(window.Document.Folder.Self.Path, path):
+                    found.append(int(window.HWND))
+            except Exception:
+                continue
+        return found
+    except Exception:
+        return []
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def raise_folder_window(path: str, before: dict[int, int], timeout: float = 8.0) -> threading.Thread:
+    """Bring the Explorer window for path to the front, whether Explorer opened a new one or reused one."""
+
+    def run():
+        try:
+            start = time.monotonic()
+            hwnd = None
+            while time.monotonic() - start < timeout:
+                windows = folder_windows(path)
+                new = [h for h in windows if h not in before]
+                if new or (windows and time.monotonic() - start > 1.5):
+                    hwnd = (new or windows)[0]
+                    break
+                time.sleep(0.25)
+            if not hwnd:
+                hwnd = find_launched_window(before, None, 1.0)
+            if not hwnd:
+                return
+            force_foreground(hwnd)
+            for _ in range(3):
+                time.sleep(0.5)
+                if int(user32.GetForegroundWindow() or 0) != int(hwnd):
+                    force_foreground(hwnd)
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=run, name="folder-focus", daemon=True)
+    thread.start()
+    return thread
 
 
 def raise_after_launch(before: dict[int, int], pid: int | None = None, timeout: float = 15.0) -> threading.Thread:

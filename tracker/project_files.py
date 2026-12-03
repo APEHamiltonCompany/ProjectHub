@@ -38,6 +38,24 @@ TOKEN_NAMES = {
     "project_no": "project number",
     "part_number": "020 part number",
 }
+DEFAULT_MATCH = {
+    "time_estimate": ["Time*Estimate*.xls*"],
+    "parts_request": ["Parts*Request*.xls*"],
+    "test_matrix_l1": ["*Test*Matrix*L1*.ppt*"],
+    "test_matrix_l2l3": ["*Test*Matrix*L2L3*.ppt*"],
+    "compliance": ["APE Custom*Compliance*.doc*"],
+    "apps_plan": ["Apps*Plan*.doc*", "Applications Development Plan*.doc*"],
+}
+PLACEHOLDER_RE = re.compile(r"\[|SO#|020X{3,}|X{4,}", re.IGNORECASE)
+DIGITS_RE = re.compile(r"\d{5,}")
+
+
+def _match_patterns(entry: dict, item_id: str) -> list[str]:
+    if "match" not in entry:
+        return list(DEFAULT_MATCH.get(item_id, []))
+    raw = entry.get("match")
+    values = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    return [str(value).strip() for value in values if str(value or "").strip()]
 
 
 def templates_root(cfg: dict) -> Path:
@@ -51,7 +69,7 @@ def specs(cfg: dict) -> tuple[list[dict], dict[str, dict]]:
         legacy = str(cfg.get("time_estimate_template") or "").strip()
         if not legacy:
             return [], {}
-        item = {"id": "time_estimate", "label": "TimeEstimates", "source": legacy, "name": "TimeEstimates {ident}", "group": "", "per_part": False, "part_name": "", "fill": {}}
+        item = {"id": "time_estimate", "label": "TimeEstimates", "source": legacy, "name": "TimeEstimates {ident}", "group": "", "per_part": False, "part_name": "", "fill": {}, "match": list(DEFAULT_MATCH["time_estimate"])}
         return [item], {}
     items = []
     seen = set()
@@ -72,6 +90,7 @@ def specs(cfg: dict) -> tuple[list[dict], dict[str, dict]]:
                 "per_part": bool(entry.get("per_part", False)),
                 "part_name": str(entry.get("part_name") or "").strip(),
                 "fill": entry.get("fill") if isinstance(entry.get("fill"), dict) else {},
+                "match": _match_patterns(entry, item_id),
             }
         )
     groups: dict[str, dict] = {}
@@ -184,6 +203,94 @@ def find_existing(folder: Path, name: str) -> Path | None:
     except OSError:
         pass
     return None
+
+
+def is_placeholder(name: str) -> bool:
+    return bool(PLACEHOLDER_RE.search(Path(name).stem))
+
+
+def number_keys(numbers) -> set[str]:
+    return {digits for value in numbers or [] for digits in DIGITS_RE.findall(str(value))}
+
+
+def folder_names(folder: str | Path) -> list[str]:
+    if not str(folder or ""):
+        return []
+    try:
+        entries = list(notes.lp(folder).iterdir())
+    except OSError:
+        return []
+    return [
+        entry.name
+        for entry in entries
+        if not entry.name.startswith("~$") and not entry.name.endswith(".tmp") and entry.is_file()
+    ]
+
+
+def linked_name(frontmatter: dict | None, key: str) -> str:
+    links = (frontmatter or {}).get("files") if isinstance(frontmatter, dict) else None
+    return str(links.get(key) or "").strip() if isinstance(links, dict) else ""
+
+
+def own_names(item: dict, tokens: dict | None, frontmatter: dict | None) -> set[str]:
+    """Lower-cased names the hub itself would give this item's copies."""
+    names = set()
+    try:
+        names.add(dest_name(item, tokens or {}).lower())
+    except ValueError:
+        pass
+    if item.get("per_part"):
+        for part in custom_parts(frontmatter):
+            try:
+                names.add(part_dest_name(item, tokens or {}, part).lower())
+            except ValueError:
+                continue
+    return names
+
+
+def find_matches(
+    cfg: dict, item: dict, folder: str | Path, tokens: dict | None = None, numbers=(), frontmatter: dict | None = None, names=None
+) -> list[str]:
+    """Names of files in folder that are this item: the hub's own names or a match pattern, best first."""
+    if not str(folder or ""):
+        return []
+    names = folder_names(folder) if names is None else names
+    own = own_names(item, tokens, frontmatter)
+    patterns = [pattern.lower() for pattern in item.get("match") or []]
+    found = [
+        name for name in names if name.lower() in own or any(fnmatch.fnmatch(name.lower(), pattern) for pattern in patterns)
+    ]
+    keys = number_keys(numbers)
+
+    def rank(name: str):
+        try:
+            mtime = notes.lp(Path(folder) / name).stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        named = name.lower() in own or any(key in name for key in keys)
+        return (named, not is_placeholder(name), _version(Path(name).stem), mtime)
+
+    return sorted(found, key=rank, reverse=True)
+
+
+def group_matches(
+    cfg: dict, group: dict, folder: str | Path, tokens: dict | None = None, numbers=(), frontmatter: dict | None = None, first: str = ""
+) -> list[tuple[dict, str]]:
+    """(item, file name) for every option of a group found in folder; the option `first` leads."""
+    names = folder_names(folder)
+    options = sorted(group["options"], key=lambda option: option["id"] != first)
+    found, seen = [], set()
+    for option in options:
+        for name in find_matches(cfg, option, folder, tokens, numbers, frontmatter, names):
+            if name.lower() not in seen:
+                seen.add(name.lower())
+                found.append((option, name))
+    return found
+
+
+def infer_choice(found: list[tuple[dict, str]]) -> str:
+    ids = {item["id"] for item, _name in found}
+    return ids.pop() if len(ids) == 1 else ""
 
 
 def ensure_file(cfg: dict, item: dict, folder: str | Path, tokens: dict) -> tuple[Path, bool]:
@@ -358,19 +465,28 @@ def pick_message(cfg: dict) -> str:
     )
 
 
-def status(cfg: dict, folder: str | Path, tokens: dict, frontmatter: dict | None) -> list[dict]:
+def with_link(names: list[str], folder: str | Path, link: str) -> list[str]:
+    if not link or not str(folder or "") or not notes.lp(Path(folder) / link).is_file():
+        return names
+    return [link] + [name for name in names if name.lower() != link.lower()]
+
+
+def status(cfg: dict, folder: str | Path, tokens: dict, frontmatter: dict | None, numbers=()) -> list[dict]:
     """Rows for the project page: always-copied files, then one row per group."""
     items, groups = specs(cfg)
     choices = read_choices(cfg, frontmatter)
     rows = []
 
-    def file_row(item: dict) -> dict:
-        try:
-            name = dest_name(item, tokens)
-        except ValueError as exc:
-            return {"item": item["id"], "file": "", "exists": False, "error": str(exc)}
-        existing = find_existing(Path(folder), name) if str(folder or "") else None
-        row = {"item": item["id"], "file": existing.name if existing else name, "exists": existing is not None, "error": ""}
+    def file_row(item: dict, matches: list[str], link: str) -> dict:
+        row = {"item": item["id"], "matches": matches, "linked": link if matches[:1] == [link] else ""}
+        if matches:
+            row.update(file=matches[0], exists=True, error="")
+        else:
+            try:
+                name = dest_name(item, tokens)
+            except ValueError as exc:
+                return dict(row, file="", exists=False, error=str(exc))
+            row.update(file=name, exists=False, error="")
         if item.get("per_part"):
             parts = []
             for part in custom_parts(frontmatter):
@@ -391,15 +507,25 @@ def status(cfg: dict, folder: str | Path, tokens: dict, frontmatter: dict | None
                 row["parts"] = parts
         return row
 
+    names = folder_names(folder)
     for item in items:
         if not item["group"]:
-            rows.append(dict(file_row(item), label=item["label"], group=None))
+            link = linked_name(frontmatter, item["id"])
+            matches = with_link(find_matches(cfg, item, folder, tokens, numbers, frontmatter, names), folder, link)
+            rows.append(dict(file_row(item, matches, link), label=item["label"], group=None))
     for group_id, group in groups.items():
         value = choices.get(group_id, "")
-        row = {"label": group["label"], "group": group, "choice": value, "item": "", "file": "", "exists": False, "error": ""}
+        found = group_matches(cfg, group, folder, tokens, numbers, frontmatter, value)
+        if not value and found:
+            value = infer_choice(found)
+        link = linked_name(frontmatter, group_id)
+        matches = with_link([name for _item, name in found], folder, link)
+        row = {"label": group["label"], "group": group, "choice": value, "item": "", "file": "", "exists": False, "error": "", "matches": matches}
         item = item_by_id(cfg, value) if value and value != NONE else None
         if item:
-            row.update(file_row(item))
+            row.update(file_row(item, matches, link))
+        elif matches:
+            row.update(item=group_id, file=matches[0], exists=True, linked=link if matches[:1] == [link] else "")
         rows.append(row)
     return rows
 

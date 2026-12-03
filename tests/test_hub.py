@@ -469,6 +469,17 @@ class HubAppTests(unittest.TestCase):
             self.post("/api/links/add", {"key": "0207000", "title": "x", "url": "file:///c:/x"}).status_code,
             400,
         )
+        self.assertEqual(self.post("/api/links/add", {"key": "0207000", "url": "N/A"}).status_code, 400)
+        for kind, typed in (("rmt", "N/A"), ("sharepoint", " na "), ("design_review", "Not applicable"), ("cpr", "n.a.")):
+            response = self.post("/api/links/add", {"key": "0207000", "type": kind, "url": typed})
+            if response.status_code == 409:
+                response = self.post("/api/links/add", {"key": "0207000", "type": kind, "url": typed, "replace": True})
+            self.assertEqual(response.status_code, 200, typed)
+            data, _raw, _body = notes.split_frontmatter(self.note.read_text(encoding="utf-8"))
+            self.assertEqual(data[kind], "n/a")
+        self.assertEqual(notes.missing_links(data, notes.EXPECTED_LINKS), [])
+        self.assertFalse(notes.is_not_applicable("nana"))
+        self.assertFalse(notes.is_not_applicable(""))
 
         removed = self.post(
             "/api/links/remove",

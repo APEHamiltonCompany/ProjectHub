@@ -67,7 +67,17 @@
     <button type="button" class="btn" data-action="new-task" data-key="{{ project.key }}">+ New task</button>
     {% if project.archived %}<button type="button" class="btn" data-action="project-unarchive" data-key="{{ project.key }}">Reactivate</button>
     {% else %}<button type="button" class="btn ghost" data-action="project-archive" data-key="{{ project.key }}" data-name="{{ project.name }}">Archive</button>{% endif %}
+    {% if reassign.pending %}<span class="pill" title="Waiting for {{ reassign.pending }} to accept; cancel it on the Team page">Reassign to {{ reassign.pending }} pending</span>
+    {% elif reassign.to %}<button type="button" class="btn ghost" data-action="project-reassign" data-key="{{ project.key }}">Reassign</button>{% endif %}
   </div>
+  {% if reassign.to and not reassign.pending %}
+  <div class="small" id="project-reassign-box" hidden>
+    Reassign this project to
+    <select id="project-reassign-to" aria-label="Reassign to">{% for name in reassign.to %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select>
+    <button type="button" class="btn small primary" data-action="project-reassign-send" data-key="{{ project.key }}">Send request</button>
+    <button type="button" class="btn small" data-action="project-reassign-cancel">Cancel</button>
+  </div>
+  {% endif %}
 </section>
 {% if project.archived %}
 <div class="offline-banner warn">Archived{% if project.archived_at %} on {{ project.archived_at[:10] }}{% endif %}: the hub does not read this folder from R: and it is hidden from the boards. Its SO/QTE numbers still match emails{% if project.archived_new_emails %}: <strong>{{ project.archived_new_emails }} new email{{ '' if project.archived_new_emails == 1 else 's' }} since archiving</strong>{% endif %}. Reactivate to track it again.</div>
@@ -232,13 +242,11 @@
           {% for item in missing_links %}
           <li class="missing-link">
             <span class="link-item">{{ item.label }}</span>
-            <input type="text" class="link-missing-url" data-key="{{ project.key }}" data-link-type="{{ item.key }}" placeholder="Paste URL" aria-label="{{ item.label }} url">
+            <input type="text" class="link-missing-url" data-key="{{ project.key }}" data-link-type="{{ item.key }}" placeholder="Paste URL or n/a" title="Paste the link, or n/a if this project won't have one" aria-label="{{ item.label }} url">
             <button type="button" class="btn small" data-action="link-add" data-key="{{ project.key }}" data-link-type="{{ item.key }}">Save</button>
-            <div class="small muted">Not available yet? Add <code>{{ item.key }}:</code> to the project note, or set <code>{{ item.key }}: n/a</code> if this project won't have one.</div>
           </li>
           {% endfor %}
         </ul>
-        <button type="button" class="btn small ghost" data-action="open" data-key="{{ project.key }}" data-what="note">Open note</button>
       </div>
       {% endif %}
       <ul class="link-list">
@@ -282,6 +290,21 @@
       {% endif %}
     </section>
 
+    <section class="panel" id="folder-files">
+      <div class="panel-head"><h2>Folder files</h2><span class="small muted">{{ files|length }}</span></div>
+      {% if files %}
+      <ul class="file-list">
+        {% for file in files %}
+        <li><a href="#" class="file-name" data-action="folder-file-open" data-key="{{ project.key }}" data-name="{{ file.name }}" title="Open {{ file.name }}">{{ file.name }}</a><span class="small muted nowrap">{{ file.modified }} <button type="button" class="icon-btn" data-action="folder-file-reveal" data-key="{{ project.key }}" data-name="{{ file.name }}" title="Show in Explorer" aria-label="Show {{ file.name }} in Explorer"><i class="fa-solid fa-folder-open" aria-hidden="true"></i></button></span></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="muted">none</p>{% endif %}
+    </section>
+
+    <section class="panel">
+      {% include "_gantt.html" %}
+    </section>
+
     <section class="panel">
       <div class="panel-head"><h2>Custom parts</h2><span class="small muted">{{ custom_parts|length }}</span></div>
       {% if custom_parts %}
@@ -302,10 +325,6 @@
       {% else %}
       <p class="muted small">No custom parts yet - run the CPR check in WireDiagramBuilder</p>
       {% endif %}
-    </section>
-
-    <section class="panel">
-      {% include "_gantt.html" %}
     </section>
 
     <section class="panel">
@@ -338,30 +357,26 @@
               {% if row.group.none_allowed %}<option value="none"{% if row.choice == "none" %} selected{% endif %}>None</option>{% endif %}
             </select>
             {% endif %}
+            {% if row.matches %}
+            <div class="small file-matches">{% for name in row.matches %}<div><a href="#" class="file-name" data-action="folder-file-open" data-key="{{ project.key }}" data-name="{{ name }}" title="Open {{ name }}">{{ name }}</a>{% if name == row.linked %} <span class="muted">(linked)</span>{% endif %}</div>{% endfor %}</div>
+            {% else %}
             <div class="small muted file-name">{% if row.error %}{{ row.error }}{% elif row.file %}{{ row.file }}{% if not row.exists %} (not created yet){% endif %}{% endif %}</div>
+            {% endif %}
             {% if row.parts %}
             <div class="small muted">{% for part in row.parts %}<div>{{ part.file }}{% if not part.exists %} (not created yet){% endif %}</div>{% endfor %}</div>
             {% endif %}
           </div>
+          <div class="project-file-actions">
           {% if row.item and not row.error %}
           <button type="button" class="btn small" data-action="project-file-open" data-key="{{ project.key }}" data-item="{{ row.item }}">{% if row.exists %}Open{% else %}Create{% endif %}</button>
           {% endif %}
+          <button type="button" class="btn small" data-action="project-file-link" data-key="{{ project.key }}" data-item="{{ row.group.id if row.group else row.item }}" data-label="{{ row.label }}" data-linked="{{ row.linked or '' }}" title="Pick a file in the folder for this button">Link&hellip;</button>
+          </div>
         </li>
         {% endfor %}
       </ul>
     </section>
     {% endif %}
-
-    <section class="panel">
-      <div class="panel-head"><h2>Folder files</h2><span class="small muted">{{ files|length }}</span></div>
-      {% if files %}
-      <ul class="file-list">
-        {% for file in files %}
-        <li><span class="file-name">{{ file.name }}</span><span class="small muted nowrap">{{ file.modified }}</span></li>
-        {% endfor %}
-      </ul>
-      {% else %}<p class="muted">none</p>{% endif %}
-    </section>
 
   </aside>
 </div>
