@@ -68,6 +68,7 @@ COMPLETED_PREFIX = "completed"
 SHAREPOINT = "sharepoint"
 SHORTCUT_PATTERN = "ape project tracking*.url"
 NEW_ROW_DAYS = 45
+PRESALES_RE = re.compile(r"pre[\s_-]?(sale|order)", re.I)
 
 SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -907,6 +908,12 @@ def _message_id(row: dict) -> str:
     return "sheet-row%s%s" % (row.get("tab") or "", row.get("row") or "")
 
 
+def is_presales(row: dict) -> bool:
+    if (row.get("keys") or {}).get("so"):
+        return False
+    return bool(PRESALES_RE.search(str(row.get("so") or "")))
+
+
 def sheet_pending(
     rows: list[dict], my_initials: str, projects: list, pending: dict, now_iso: str
 ) -> dict[str, dict]:
@@ -923,7 +930,7 @@ def sheet_pending(
         today = date.today()
     result: dict[str, dict] = {}
     for row in rows or ():
-        if not _has_token(row.get("ae", ""), my_initials):
+        if not _has_token(row.get("ae", ""), my_initials) or is_presales(row):
             continue
         if row.get("tab") == COMPLETED_TAB or is_ongoing(row.get("so_status", "")):
             continue

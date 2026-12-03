@@ -1,0 +1,41 @@
+{% if trt_rows %}
+<details class="panel collapsible trt-requests" open>
+  <summary><span>TRT requests</span><span class="small muted">{{ trt_rows|length }}</span></summary>
+  {% for entry in trt_rows %}
+  {% set sheet = entry.sheet or {} %}
+  <section class="pending" data-trt-id="{{ entry.id }}">
+    <div class="pending-head">
+      <span class="badge">TRT</span>
+      {% if entry.source == "sheet" %}<span class="badge level">FROM TRACKER SHEET</span>{% endif %}
+      <h3>{{ entry.description }}</h3>
+    </div>
+    <div class="small muted">
+      customer {{ entry.customer or sheet.customer or "?" }}
+      {% if entry.requester %}&middot; requested by {{ entry.requester }}{% endif %}
+      {% if entry.received %}&middot; received {{ entry.received[:10] }}{% endif %}
+      &middot; response by {% if entry.response_by %}{{ entry.response_by }}{% if entry.days_left is not none %} (<span class="{{ 'bad' if entry.days_left < 0 else 'warn' if entry.days_left <= due_soon_days else '' }}">{% if entry.days_left < 0 %}{{ -entry.days_left }} days late{% elif entry.days_left == 0 %}today{% else %}{{ entry.days_left }} days left{% endif %}</span>){% endif %}{% else %}?{% endif %}
+      {% if entry.sk %}&middot; SK {{ entry.sk }}{% endif %}
+      {% if sheet.so_status %}&middot; sheet: {{ sheet.so_status }}{% endif %}
+    </div>
+    {% if entry.request %}<p class="small">{{ entry.request }}</p>{% endif %}
+    {% if sheet.comments %}<p class="small muted" title="Tracker sheet comments">{{ sheet.comments }}</p>{% endif %}
+    <div class="row">
+      {% if entry.cpr %}<a class="btn" href="{{ entry.cpr }}" target="_blank" rel="noopener">Open CPR</a>{% endif %}
+      {% if entry.message_id %}<button type="button" class="btn" data-action="open-email" data-message-id="{{ entry.message_id }}">Open email</button>{% endif %}
+      <button type="button" class="btn primary" data-action="trt-track" data-id="{{ entry.id }}">Track</button>
+      {% if team_nav %}<button type="button" class="btn" data-action="trt-reassign" data-id="{{ entry.id }}" title="Tracks it first, then opens the Team page to reassign it">Reassign</button>{% endif %}
+      <button type="button" class="btn danger" data-action="trt-dismiss" data-id="{{ entry.id }}">Dismiss</button>
+    </div>
+    {% if not sheet and trt_sheet_rows %}
+    <div class="row">
+      <select class="trt-link-select" data-id="{{ entry.id }}" aria-label="Tracker sheet row">
+        <option value="">Link tracker sheet row...</option>
+        {% for row in trt_sheet_rows %}<option value="{{ row.tab }}|{{ row.row }}">{{ row.customer }} &middot; {{ row.sk or "no SK" }} &middot; {{ row.description }} ({{ row.tab }} r{{ row.row }})</option>{% endfor %}
+      </select>
+      <button type="button" class="btn" data-action="trt-link" data-id="{{ entry.id }}">Link sheet row</button>
+    </div>
+    {% endif %}
+  </section>
+  {% endfor %}
+</details>
+{% endif %}

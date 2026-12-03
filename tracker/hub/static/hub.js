@@ -713,6 +713,11 @@
     if (action === "link") { return linkPending(target); }
     if (action === "merge") { return mergePending(target); }
     if (action === "dismiss") { return dismissPending(target); }
+    if (action === "trt-dismiss") { return trtAction(target, "/api/trt/dismiss"); }
+    if (action === "trt-undismiss") { return trtAction(target, "/api/trt/undismiss"); }
+    if (action === "trt-track") { return trtTrack(target, false); }
+    if (action === "trt-reassign") { return trtTrack(target, true); }
+    if (action === "trt-link") { return trtLink(target); }
     if (action === "preview") { return previewPending(target); }
     if (action === "simulate-pending") { return simulatePending(target); }
     if (action === "manual-create") { return manualCreate(target); }
@@ -1137,6 +1142,37 @@
     post("/api/pending/dismiss", { message_id: button.getAttribute("data-message-id") })
       .then(function () { window.location.reload(); })
       .catch(fail);
+  }
+
+  function trtAction(button, url) {
+    busy(button, true);
+    post(url, { id: button.getAttribute("data-id") })
+      .then(function () { window.location.reload(); })
+      .catch(function (error) { busy(button, false); fail(error); });
+  }
+
+  function trtTrack(button, reassign) {
+    busy(button, true);
+    post("/api/trt/track", { id: button.getAttribute("data-id") })
+      .then(function (data) {
+        toast("Tracking in " + data.folder + (data.msg ? " (email saved)" : ""));
+        window.setTimeout(function () {
+          window.location.href = reassign ? "/team" : "/";
+        }, 1200);
+      })
+      .catch(function (error) { busy(button, false); fail(error); });
+  }
+
+  function trtLink(button) {
+    var id = button.getAttribute("data-id");
+    var select = document.querySelector('.trt-link-select[data-id="' + id + '"]');
+    var value = select ? select.value : "";
+    if (!value) { toast("Pick a tracker sheet row first"); return; }
+    var parts = value.split("|");
+    busy(button, true);
+    post("/api/trt/link", { id: id, tab: parts[0], row: parts[1] })
+      .then(function () { window.location.reload(); })
+      .catch(function (error) { busy(button, false); fail(error); });
   }
 
   function previewPending(button) {

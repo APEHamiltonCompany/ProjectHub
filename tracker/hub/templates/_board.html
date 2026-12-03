@@ -15,6 +15,10 @@
         {% if card.archived and card.archived_new_emails %}<div class="card-row small"><span class="pill pill-due-soon">{{ card.archived_new_emails }} new email{{ '' if card.archived_new_emails == 1 else 's' }} since archiving</span></div>{% endif %}
         {% if card.reassigned_to %}<div class="card-row small"><span class="pill pill-due-soon">Reassigned to {{ card.reassigned_to }}, waiting for import</span></div>{% endif %}
         {% if card.customer %}<div class="card-ident">{{ card.ident }}</div>{% endif %}
+        {% if card.trt %}
+        <div class="card-row small">{% if card.sk %}<span class="chip">SK {{ card.sk }}</span>{% endif %}{% if card.sheet.so_status %}<span class="pill pill-sheet" title="Tracker sheet status (read-only)">sheet: {{ card.sheet.so_status }}</span>{% elif not card.sheet %}<span class="muted">No tracker sheet row linked</span>{% endif %}</div>
+        {% if card.sheet.comments %}<div class="card-row small muted" title="{{ card.sheet.comments }}">{{ card.sheet.comments|truncate(160) }}</div>{% endif %}
+        {% endif %}
         <div class="card-row">
           <span class="chip">{{ card.stage or "Other" }}</span>
           {{ macros.ship_badge(card.ship_days) }}
@@ -28,7 +32,7 @@
           {% if card.sheet.health in ("RISK", "ISSUE") %}<span class="pill pill-overdue">sheet: RISK</span>{% endif %}
           {% if card.sheet_mismatch %}<span class="pill pill-sheet" title="Tracker sheet SO Status: {{ card.sheet.so_status }}">sheet: {{ card.sheet.so_status }}</span>{% endif %}
           {% if card.schedule_mine is sameas false %}<span class="pill pill-sheet">Not assigned to you in schedule</span>{% endif %}
-          {% if card.missing_links and not card.archived %}<span class="pill pill-sheet" title="{{ card.missing_links|map(attribute='label')|join(', ') }}">{{ card.missing_links|length }} links missing</span>{% endif %}
+          {% if card.missing_links and not card.archived and not card.trt %}<span class="pill pill-sheet" title="{{ card.missing_links|map(attribute='label')|join(', ') }}">{{ card.missing_links|length }} links missing</span>{% endif %}
         </div>
         {% if card.next_due %}
         <div class="card-next">

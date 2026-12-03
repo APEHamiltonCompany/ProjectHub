@@ -248,6 +248,34 @@
   {% endif %}
 </section>
 
+<section class="panel" data-fold="trt-dismissed">
+  <div class="panel-head"><h2>Dismissed TRTs</h2><span class="small muted">{{ trt_dismissed|length }}</span></div>
+  <p class="small muted">TRT requests you dismissed. Their replies, forwards and tracker sheet rows (same CPR link or SK) are ignored. Undo puts one back on the Dashboard.</p>
+  {% if trt_dismissed %}
+  <div class="table-wrap">
+    <table class="projects-table">
+      <thead><tr><th>TRT</th><th>Customer</th><th>Requester</th><th>Dismissed</th><th></th></tr></thead>
+      <tbody>
+      {% for row in trt_dismissed %}
+        <tr>
+          <td>{{ row.description }}{% if row.sk %}<div class="small muted">SK {{ row.sk }}</div>{% endif %}</td>
+          <td>{{ row.customer }}</td>
+          <td>{{ row.requester }}</td>
+          <td class="nowrap">{{ (row.dismissed_at or "")[:10] }}</td>
+          <td class="nowrap">
+            {% if row.cpr %}<a class="btn small" href="{{ row.cpr }}" target="_blank" rel="noopener">Open CPR</a>{% endif %}
+            <button type="button" class="btn small" data-action="trt-undismiss" data-id="{{ row.id }}">Undo</button>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="small muted">No dismissed TRTs.</p>
+  {% endif %}
+</section>
+
 {% if old_archive %}
 <section class="panel" data-fold="old-archive">
   <div class="panel-head"><h2>Old _Archive folders</h2><span class="small muted">{{ old_archive|length }}</span></div>
