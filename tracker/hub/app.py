@@ -20,6 +20,7 @@ from flask import Flask, abort, g, jsonify, redirect, render_template, request, 
 from markupsafe import Markup, escape
 
 from tracker import backup as backup_mod
+from tracker import compliance as compliance_mod
 from tracker import importer
 from tracker import locking, matcher, notes
 from tracker import project_context
@@ -413,6 +414,8 @@ def create_app(
             project["archived"] = info is not None
             if isinstance(info, dict) and not project.get("archived_at"):
                 project["archived_at"] = str(info.get("at") or "")
+            if isinstance(info, dict) and info.get("compliance"):
+                project["archived_compliance"] = info["compliance"]
         g._hub_snapshot = data
         return data
 
@@ -2353,6 +2356,7 @@ def create_app(
                     "archived": bool(project.get("archived")),
                     "archived_at": str(project.get("archived_at") or "")[:10],
                     "archived_new_emails": int(project.get("archived_new_emails") or 0),
+                    "compliance": project.get("archived_compliance") or {},
                 }
             )
         archived = [row for row in rows if row["archived"]]
@@ -3207,7 +3211,11 @@ def create_app(
                 return len(fresh)
 
             count = mutate_state(apply_many) if entries else 0
-            return jsonify({"ok": True, "archived": count, "failed": failed})
+            copying = bool(entries) and compliance_mod.enabled(cfg)
+            if copying:
+                folders = [(one, live["vault"] / Path(*entry["rel"].split("/"))) for one, entry in entries.items()]
+                threading.Thread(target=compliance_archive_job, args=(folders,), daemon=True).start()
+            return jsonify({"ok": True, "archived": count, "failed": failed, "compliance_copying": copying})
         key = str(payload.get("key") or "")
         project, folder, error = project_folder(key)
         if project is None:
@@ -3226,7 +3234,109 @@ def create_app(
 
         if not mutate_state(apply):
             return jsonify({"error": "already archived"}), 409
-        return jsonify({"ok": True, "archived": key, "folder": entry["rel"]})
+        summary = compliance_archive_job([(key, folder)]) if compliance_mod.enabled(cfg) else None
+        return jsonify({
+            "ok": True, "archived": key, "folder": entry["rel"],
+            "compliance": summary, "compliance_message": compliance_mod.message(summary) if summary else "",
+        })
+
+    def record_compliance(results: dict[str, dict]) -> None:
+        def apply(state: dict) -> None:
+            archived = state.get("archived_projects") or {}
+            for one, summary in results.items():
+                if isinstance(archived.get(one), dict):
+                    archived[one]["compliance"] = summary
+            state["archived_projects"] = archived
+
+        if results:
+            mutate_state(apply)
+
+    def compliance_archive_job(folders: list[tuple[str, Path]]) -> dict:
+        results: dict[str, dict] = {}
+        for one, folder in folders:
+            try:
+                results[one] = compliance_mod.run(cfg, [(one, folder)])
+            except Exception as exc:
+                results[one] = compliance_mod.summarize([])
+                results[one]["failed"].append(str(exc) or exc.__class__.__name__)
+        record_compliance(results)
+        return results[folders[-1][0]] if len(folders) == 1 else {}
+
+    compliance_job: dict = {"running": False, "message": "", "error": "", "rows": [], "result": None}
+
+    def archived_folders() -> list[tuple[str, Path]]:
+        archived = state_mod.load(state_path).get("archived_projects") or {}
+        folders = []
+        for one, info in sorted(archived.items()):
+            rel = str((info or {}).get("rel") or "") if isinstance(info, dict) else ""
+            if rel:
+                folders.append((one, live["vault"] / Path(*rel.split("/"))))
+        return folders
+
+    def compliance_scan_job() -> None:
+        try:
+            folders = archived_folders()
+            compliance_job["message"] = "Scanning %d archived project folders..." % len(folders)
+            actions = compliance_mod.plan_folders(cfg, folders)
+            rows = []
+            for action in actions:
+                if action["action"] == "present":
+                    continue
+                rows.append({
+                    "id": action["source"], "project": action.get("project") or "", "name": action["name"],
+                    "kind": action["kind"], "action": action["action"], "target": action.get("target") or "",
+                    "why": action.get("why") or "", "checked": action["action"] in ("copy", "replace", "history"),
+                })
+            present = sum(1 for action in actions if action["action"] == "present")
+            compliance_job.update(rows=rows, message="%d to copy, %d already in the forms folders." % (sum(1 for r in rows if r["checked"]), present))
+        except Exception as exc:
+            compliance_job.update(error="Scan failed: %s" % (str(exc) or exc.__class__.__name__))
+        finally:
+            compliance_job["running"] = False
+
+    def compliance_copy_job(ids: set[str]) -> None:
+        try:
+            folders = [(one, folder) for one, folder in archived_folders() if any(i.startswith(str(folder)) for i in ids)]
+            results = {}
+            total = compliance_mod.summarize([])
+            for one, folder in folders:
+                summary = compliance_mod.run(cfg, [(one, folder)], only=ids)
+                results[one] = summary
+                for name in ("copied", "replaced", "history", "present"):
+                    total[name] += summary[name]
+                total["failed"].extend(summary["failed"])
+                total["no_number"].extend(summary["no_number"])
+            record_compliance(results)
+            compliance_job.update(result=total, message=compliance_mod.message(total), rows=[])
+        except Exception as exc:
+            compliance_job.update(error="Copy failed: %s" % (str(exc) or exc.__class__.__name__))
+        finally:
+            compliance_job["running"] = False
+
+    @app.post("/api/compliance/scan")
+    def api_compliance_scan():
+        if compliance_job["running"]:
+            return jsonify({"error": "a compliance scan or copy is already running"}), 409
+        compliance_job.update(running=True, message="Scanning archived projects...", error="", rows=[], result=None)
+        threading.Thread(target=compliance_scan_job, daemon=True).start()
+        return jsonify({"ok": True, "started": True})
+
+    @app.get("/api/compliance/status")
+    def api_compliance_status():
+        return jsonify({k: compliance_job[k] for k in ("running", "message", "error", "result")} | {"rows": [] if compliance_job["running"] else compliance_job["rows"]})
+
+    @app.post("/api/compliance/copy")
+    def api_compliance_copy():
+        ids = {str(value) for value in (request.get_json(silent=True) or {}).get("ids") or [] if value}
+        if compliance_job["running"]:
+            return jsonify({"error": "a compliance scan or copy is already running"}), 409
+        known = {row["id"] for row in compliance_job["rows"]}
+        ids &= known
+        if not ids:
+            return jsonify({"error": "nothing selected; scan again"}), 400
+        compliance_job.update(running=True, message="Copying %d compliance page%s..." % (len(ids), "" if len(ids) == 1 else "s"), error="", result=None)
+        threading.Thread(target=compliance_copy_job, args=(ids,), daemon=True).start()
+        return jsonify({"ok": True, "started": True, "count": len(ids)})
 
     @app.post("/api/projects/unarchive")
     def api_projects_unarchive():

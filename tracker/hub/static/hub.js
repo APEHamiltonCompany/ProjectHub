@@ -735,6 +735,8 @@
     if (action === "folder-file-reveal") { return openFolderFile(target, true); }
     if (action === "stage-bulk") { return bulkStage(target); }
     if (action === "archive-selected") { return archiveSelected(target); }
+    if (action === "compliance-scan") { return complianceScan(target); }
+    if (action === "compliance-copy") { return complianceCopy(target); }
     if (action === "import-scan") { return importScan(target); }
     if (action === "import-create") { return importCreate(target); }
     if (action === "auto-created-dismiss") {
@@ -825,6 +827,8 @@
     if (event.target.classList && event.target.classList.contains("sync-pick")) { syncCount(); return; }
     if (event.target.classList && event.target.classList.contains("backup-pick")) { backupCount(); return; }
     if (event.target.classList && event.target.classList.contains("stage-pick")) { countStagePicks(); return; }
+    if (event.target.id === "compliance-select-all") { complianceSelectAll(event.target.checked); return; }
+    if (event.target.classList && event.target.classList.contains("compliance-pick")) { complianceCount(); return; }
     if (event.target.id === "import-select-all") { importSelectAll(event.target.checked); return; }
     if (event.target.classList && event.target.classList.contains("import-pick")) { importCount(); return; }
     if (event.target.classList && event.target.classList.contains("link-type")) { toggleLinkTitle(event.target); return; }
@@ -1075,7 +1079,12 @@
     var name = button.getAttribute("data-name") || button.getAttribute("data-key");
     if (!window.confirm('Archive "' + name + '"?\n\nThe folder stays where it is. The hub stops reading it and hides it from the boards; emails with its SO/QTE still match it. Use Reactivate to bring it back.')) { return; }
     busy(button, true);
-    post("/api/projects/archive", { key: button.getAttribute("data-key") }).then(function () {
+    post("/api/projects/archive", { key: button.getAttribute("data-key") }).then(function (data) {
+      if (data.compliance_message) {
+        toast("Archived. " + data.compliance_message);
+        window.setTimeout(function () { window.location.reload(); }, 4000);
+        return;
+      }
       window.location.reload();
     }).catch(function (error) {
       busy(button, false);
@@ -1372,8 +1381,87 @@
     post("/api/projects/archive", { keys: keys }).then(function (data) {
       var text = "Archived " + data.archived + " project" + (data.archived === 1 ? "" : "s");
       if ((data.failed || []).length) { text += " - failed: " + data.failed.join("; "); }
+      if (data.compliance_copying) { text += ". Compliance pages are being copied in the background; see the Archived section."; }
       toast(text);
-      window.setTimeout(function () { window.location.reload(); }, (data.failed || []).length ? 6000 : 800);
+      window.setTimeout(function () { window.location.reload(); }, (data.failed || []).length || data.compliance_copying ? 6000 : 800);
+    }).catch(function (error) {
+      busy(button, false);
+      fail(error);
+    });
+  }
+
+  function complianceCount() {
+    var box = document.getElementById("compliance-count");
+    var picked = document.querySelectorAll(".compliance-pick:checked").length;
+    var total = document.querySelectorAll(".compliance-pick").length;
+    if (box) { box.textContent = picked + " of " + total + " selected"; }
+  }
+
+  function complianceSelectAll(checked) {
+    Array.prototype.forEach.call(document.querySelectorAll(".compliance-pick"), function (box) { box.checked = checked; });
+    complianceCount();
+  }
+
+  function complianceRender(rows) {
+    var body = document.getElementById("compliance-rows");
+    var panel = document.getElementById("compliance-preview");
+    if (!body || !panel) { return; }
+    var labels = { copy: "Main folder (new)", replace: "Main folder (replaces older)", history: "Previous Versions" };
+    body.innerHTML = rows.map(function (row) {
+      var copyable = !!labels[row.action];
+      var where = copyable ? labels[row.action] + " - " + (row.kind === "standard" ? "Standard Parts" : "Custom Parts") : "Not copied";
+      return "<tr><td>" + (copyable ? "<input type=\"checkbox\" class=\"compliance-pick\" data-id=\"" + esc(row.id) + "\"" + (row.checked ? " checked" : "") +
+        " aria-label=\"Copy " + esc(row.name) + "\">" : "") + "</td>" +
+        "<td>" + esc(row.project) + "</td>" +
+        "<td class=\"small\">" + esc(row.name) + "</td>" +
+        "<td class=\"small\">" + esc(where) + (row.target ? "<div class=\"muted mono\">" + esc(row.target.split(/[\\/]/).pop()) + "</div>" : "") + "</td>" +
+        "<td class=\"small\">" + esc(row.why) + "</td></tr>";
+    }).join("");
+    panel.hidden = !rows.length;
+    var all = document.getElementById("compliance-select-all");
+    if (all) { all.checked = false; }
+    complianceCount();
+  }
+
+  function compliancePoll(button, done) {
+    var status = document.getElementById("compliance-status");
+    fetch("/api/compliance/status").then(function (r) { return r.json(); }).then(function (data) {
+      if (status) { status.textContent = data.error || data.message || ""; }
+      if (data.running) {
+        window.setTimeout(function () { compliancePoll(button, done); }, 2000);
+        return;
+      }
+      busy(button, false);
+      done(data);
+    }).catch(function () { window.setTimeout(function () { compliancePoll(button, done); }, 3000); });
+  }
+
+  function complianceScan(button) {
+    busy(button, true);
+    post("/api/compliance/scan", {}).then(function () {
+      compliancePoll(button, function (data) {
+        if (data.error) { fail(new Error(data.error)); return; }
+        complianceRender(data.rows || []);
+      });
+    }).catch(function (error) {
+      busy(button, false);
+      fail(error);
+    });
+  }
+
+  function complianceCopy(button) {
+    var ids = Array.prototype.map.call(document.querySelectorAll(".compliance-pick:checked"), function (box) {
+      return box.getAttribute("data-id");
+    });
+    if (!ids.length) { toast("Tick the pages to copy first"); return; }
+    if (!window.confirm("Copy " + ids.length + " compliance page" + (ids.length === 1 ? "" : "s") + " to the forms library?\n\nOlder copies in the main folder move to Previous Versions; nothing is deleted or overwritten.")) { return; }
+    busy(button, true);
+    post("/api/compliance/copy", { ids: ids }).then(function () {
+      compliancePoll(button, function (data) {
+        if (data.error) { fail(new Error(data.error)); return; }
+        toast(data.message || "Done");
+        window.setTimeout(function () { window.location.reload(); }, 4000);
+      });
     }).catch(function (error) {
       busy(button, false);
       fail(error);

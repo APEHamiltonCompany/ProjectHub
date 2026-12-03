@@ -99,6 +99,14 @@ project_files:
     test_matrix: {label: Test matrix, none_allowed: true}
     project_document: {label: Project document, none_allowed: false}
 
+# --- Compliance pages copied to the forms library when a project is archived --------
+# Pages with a 020 number go to Custom Parts, other part numbers to Standard Parts. The newest
+# version stays in the main folder; older versions go to "Previous Versions" inside it.
+# Use the server path (not a drive letter) so it works however R: is mapped.
+compliance_forms:
+  enabled: true
+  root: '\\reno-ns15\Company_Drive\APE_AE\APE PART COMPLIANCE FORMS'
+
 # --- Program output (created automatically; defaults are inside this repo) -----
 # snapshot_path: output/snapshot.json
 # dashboard.output: output/dashboard.html
