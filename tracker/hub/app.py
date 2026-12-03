@@ -300,6 +300,23 @@ def launcher(target) -> None:
     winfocus.raise_after_launch(before)
 
 
+def open_in_front(target: str) -> None:
+    """Open a folder in Explorer (or any other file) and bring its window to the front."""
+    text = str(target or "")
+    if not notes.lp(text).is_dir():
+        launcher(text)
+        return
+    before = winfocus.top_windows()
+    os.startfile(text)
+    winfocus.raise_folder_window(text, before)
+
+
+def reveal_file(target: str) -> None:
+    before = winfocus.top_windows()
+    subprocess.Popen('explorer /select,"%s"' % target)
+    winfocus.raise_folder_window(str(Path(target).parent), before)
+
+
 def create_app(
     config_path: str | Path,
     port: int | None = None,
@@ -514,6 +531,12 @@ def create_app(
                 return folder
         return path.parent
 
+    def file_modified(path: str | Path) -> str:
+        try:
+            return datetime.fromtimestamp(notes.lp(path).stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+        except OSError:
+            return ""
+
     def folder_files(folder: str | Path) -> list[dict]:
         rows = []
         if not str(folder or ""):
@@ -522,17 +545,21 @@ def create_app(
             for entry in sorted(notes.lp(folder).iterdir(), key=lambda p: p.name.lower()):
                 if entry.name.startswith("~$") or not notes.lp(entry).is_file():
                     continue
-                rows.append(
-                    {
-                        "name": entry.name,
-                        "modified": datetime.fromtimestamp(notes.lp(entry).stat().st_mtime).strftime(
-                            "%Y-%m-%d %H:%M"
-                        ),
-                    }
-                )
+                rows.append({"name": entry.name, "modified": file_modified(entry)})
         except OSError:
             pass
         return rows
+
+    def folder_file_path(project: dict, name: str) -> Path:
+        """A file directly inside the project's folder; raises LookupError for anything else."""
+        folder = str(project.get("folder") or "")
+        name = str(name or "")
+        if not folder or not name or name in (".", "..") or any(ch in name for ch in "/\\:"):
+            raise LookupError("not a file in this project's folder")
+        path = Path(folder) / name
+        if not notes.lp(path).is_file():
+            raise LookupError("not a file in this project's folder")
+        return path
 
     def resolve_launch(value: str) -> str:
         text = str(value or "").strip()
@@ -800,11 +827,71 @@ def create_app(
                 data[group_id] = label
                 notes.write_text(path, notes.dump_frontmatter(data) + body, newline, bom, encoding)
 
-    def open_project_file(key: str, name: str, parts=None) -> dict:
-        """Open a project file (an item id or a group id), copying it from the template if missing."""
+    def project_numbers(project: dict) -> list[str]:
+        return [str(value) for value in list(project.get("so") or []) + list(project.get("qte") or []) if value]
+
+    def found_project_files(project: dict, name: str) -> tuple[list[tuple[dict, str]], dict | None, str]:
+        """(item, file name) already in the folder for an item or group id, the group, and the linked file."""
+        item = project_files.item_by_id(cfg, name)
+        group = project_files.group_by_id(cfg, name)
+        if group is None and item is not None and item["group"]:
+            group = project_files.group_by_id(cfg, item["group"])
+        frontmatter = project_frontmatter(project)
+        folder = project.get("folder") or ""
+        tokens = project_file_tokens(project)
+        numbers = project_numbers(project)
+        if group is not None:
+            first = item["id"] if item else project_files.read_choices(cfg, frontmatter).get(group["id"], "")
+            found = project_files.group_matches(cfg, group, folder, tokens, numbers, frontmatter, first)
+        elif item is not None:
+            found = [(item, file) for file in project_files.find_matches(cfg, item, folder, tokens, numbers, frontmatter)]
+        else:
+            found = []
+        link = ""
+        for link_key in (name, group["id"] if group else ""):
+            candidate = project_files.linked_name(frontmatter, link_key) if link_key else ""
+            if candidate and folder and notes.lp(Path(folder) / candidate).is_file():
+                link = candidate
+                break
+        return found, group, link
+
+    def open_found_file(project: dict, group: dict | None, item: dict | None, file: str) -> dict:
+        if group is not None and item is not None:
+            current = project_files.read_choices(cfg, project_frontmatter(project)).get(group["id"])
+            if not current:
+                save_file_choice(project, group["id"], item["id"])
+        path = Path(project.get("folder") or "") / file
+        opener = app.config.get("LAUNCHER") or launcher
+        opener(str(path))
+        return {"launched": str(path), "created": [], "existing": [str(path)]}
+
+    def open_project_file(key: str, name: str, parts=None, file: str = "", create: bool = False) -> dict:
+        """Open a project file (an item id or a group id): an existing match, else a copy of the template."""
         project = project_by_key(key)
         if project is None:
             raise LookupError("unknown project")
+        if not create and parts is None:
+            found, group, link = found_project_files(project, name)
+            by_name = {found_name.lower(): (found_item, found_name) for found_item, found_name in found}
+            if file:
+                if file.lower() == link.lower():
+                    return open_found_file(project, None, None, link)
+                if file.lower() not in by_name:
+                    raise LookupError("not one of this project's files: %s" % file)
+                found_item, found_name = by_name[file.lower()]
+                return open_found_file(project, group, found_item, found_name)
+            if link:
+                return open_found_file(project, None, None, link)
+            if len(found) == 1:
+                return open_found_file(project, group, found[0][0], found[0][1])
+            if len(found) > 1:
+                folder = Path(project.get("folder") or "")
+                error = ValueError("Choose which file to open")
+                error.choose_files = [
+                    {"name": found_name, "label": found_item["label"], "modified": file_modified(folder / found_name)}
+                    for found_item, found_name in found
+                ]
+                raise error
         item = project_files.item_by_id(cfg, name)
         group = project_files.group_by_id(cfg, name)
         if item is None and group is not None:
@@ -1914,8 +2001,7 @@ def create_app(
             "ape_sheet": snapshot().get("ape_sheet") or {},
             "ms_project": schedule_view(),
             "backup_line": backup_line(),
-            "team_nav": bool(team_mod.conf(cfg).get("manager_mode"))
-            or bool(team_cache["data"] and team_cache["data"].get("manager")),
+            "team_nav": bool(team_mod.conf(cfg).get("manager_mode")) or bool(team_nav_info().get("manager")),
         }
 
     @app.get("/")
@@ -2069,7 +2155,7 @@ def create_app(
             note=view,
             files=files,
             project_file_rows=project_files.status(
-                cfg, project.get("folder") or "", project_file_tokens(project), frontmatter
+                cfg, project.get("folder") or "", project_file_tokens(project), frontmatter, project_numbers(project)
             ),
             custom_parts=custom_parts,
             emails=emails,
@@ -2086,6 +2172,7 @@ def create_app(
             so_hints=project_so_hints(project),
             so_can_rename=bool(so_rename_target(project, ["SO-000000"])),
             folder_name=Path(project.get("folder") or "").name,
+            reassign=project_reassign(project),
             schedule_name=Path(str((snapshot().get("ms_project") or {}).get("source") or "")).stem or "schedule",
         )
 
@@ -2835,8 +2922,10 @@ def create_app(
         title = str(payload.get("title") or "").strip()
         kind = str(payload.get("type") or "other").strip().lower()
         replace = bool(payload.get("replace"))
-        if not _is_http(url):
-            return jsonify({"error": "only http/https urls are accepted"}), 400
+        if kind in notes.LINK_LABELS and notes.is_not_applicable(url):
+            url = notes.NOT_APPLICABLE
+        elif not _is_http(url):
+            return jsonify({"error": "only http/https urls are accepted (or n/a for a link this project won't have)"}), 400
         if kind not in notes.LINK_LABELS and kind != "other":
             return jsonify({"error": "unknown link type"}), 400
         project = project_by_key(key)
@@ -3034,7 +3123,7 @@ def create_app(
             if not target:
                 return jsonify({"error": "nothing to open"}), 404
             try:
-                os.startfile(target)
+                (app.config.get("FOLDER_OPENER") or open_in_front)(target)
             except OSError as exc:
                 return jsonify({"error": str(exc)}), 500
             return jsonify({"opened": target})
@@ -3046,7 +3135,7 @@ def create_app(
         if not target:
             return jsonify({"error": "nothing to open"}), 404
         try:
-            os.startfile(target)
+            (app.config.get("FOLDER_OPENER") or open_in_front)(target)
         except OSError as exc:
             return jsonify({"error": str(exc)}), 500
         return jsonify({"opened": target})
@@ -3255,7 +3344,7 @@ def create_app(
             if not path or not notes.lp(path).is_dir():
                 return jsonify({"error": "folder missing: %s" % (path or name)}), 404
             try:
-                os.startfile(str(path))
+                (app.config.get("FOLDER_OPENER") or open_in_front)(str(path))
             except OSError as exc:
                 return jsonify({"error": str(exc)}), 500
             return jsonify({"opened": str(path)})
@@ -3271,7 +3360,7 @@ def create_app(
         if not notes.lp(target).is_dir():
             return jsonify({"error": "folder missing: %s" % name}), 404
         try:
-            os.startfile(str(target))
+            (app.config.get("FOLDER_OPENER") or open_in_front)(str(target))
         except OSError as exc:
             return jsonify({"error": str(exc)}), 500
         return jsonify({"opened": str(target)})
@@ -3824,16 +3913,13 @@ def create_app(
             return jsonify({"error": "no shortcut for this task"}), 404
         if target.startswith("file:"):
             try:
-                result = open_project_file(key, target[5:].strip(), payload.get("parts"))
+                result = open_project_file(
+                    key, target[5:].strip(), payload.get("parts"), str(payload.get("file") or ""), bool(payload.get("create"))
+                )
             except (LookupError, FileNotFoundError) as exc:
                 return jsonify({"error": str(exc)}), 404
             except ValueError as exc:
-                body = {"error": str(exc)}
-                if getattr(exc, "group", None):
-                    body["choose"] = exc.group
-                if getattr(exc, "choose_parts", None):
-                    body["choose_parts"] = exc.choose_parts
-                return jsonify(body), 400
+                return jsonify(project_file_error(exc)), 400
             except OSError as exc:
                 return jsonify({"error": str(exc)}), 500
             return jsonify(result)
@@ -4275,6 +4361,45 @@ def create_app(
         team_cache.update(at=time.time(), data=data)
         return data
 
+    def team_nav_info() -> dict:
+        """Team info for pages when the team share is configured; the last known answer otherwise."""
+        if team_mod.conf(cfg).get("publish") or team_mod.conf(cfg).get("manager_mode"):
+            return team_info()
+        return team_cache["data"] or {}
+
+    def project_reassign(project: dict) -> dict:
+        if project.get("archived"):
+            return {}
+        info = team_nav_info()
+        if not info.get("can_reassign"):
+            return {}
+        pending = next(
+            (r for r in info["transfers"]["outgoing"] if r.get("key") == project.get("key") and r.get("state") == "pending"), None
+        )
+        mine = team_mod.me(cfg)
+        return {
+            "to": [m.get("name") for m in info["roster"] if m.get("name") and not team_mod.same_person(m, mine)],
+            "pending": (pending or {}).get("to") or "",
+        }
+
+    @app.post("/api/project/reassign")
+    def api_project_reassign():
+        payload = request.get_json(silent=True) or {}
+        project = project_by_key(str(payload.get("key") or ""))
+        if project is None:
+            return jsonify({"error": "unknown project"}), 404
+        info = team_info(fresh=True)
+        if not info["can_reassign"]:
+            return jsonify({"error": info["why"] or "you are not on the team roster"}), 403
+        if any(r.get("key") == project.get("key") and r.get("state") == "pending" for r in info["transfers"]["outgoing"]):
+            return jsonify({"error": "a reassign request for this project is already waiting"}), 409
+        try:
+            created = team_mod.write_request(cfg, project, team_mod.me(cfg)["name"], str(payload.get("to") or ""), info["roster"])
+        except (PermissionError, ValueError, OSError) as exc:
+            return jsonify({"error": str(exc)}), 400
+        team_cache["data"] = None
+        return jsonify({"ok": True, "id": created["id"], "to": created["to"]})
+
     @app.get("/team")
     def team_page():
         info = team_info(fresh=True)
@@ -4485,18 +4610,81 @@ def create_app(
         payload = request.get_json(silent=True) or {}
         try:
             result = open_project_file(
-                str(payload.get("key") or ""), str(payload.get("item") or ""), payload.get("parts")
+                str(payload.get("key") or ""),
+                str(payload.get("item") or ""),
+                payload.get("parts"),
+                str(payload.get("file") or ""),
+                bool(payload.get("create")),
             )
         except (LookupError, FileNotFoundError) as exc:
             return jsonify({"error": str(exc)}), 404
         except ValueError as exc:
-            body = {"error": str(exc)}
-            if getattr(exc, "choose_parts", None):
-                body["choose_parts"] = exc.choose_parts
-            return jsonify(body), 400
+            return jsonify(project_file_error(exc)), 400
         except OSError as exc:
             return jsonify({"error": str(exc)}), 500
         return jsonify(result)
+
+    def project_file_error(exc: ValueError) -> dict:
+        body = {"error": str(exc)}
+        for attr, field in (("group", "choose"), ("choose_parts", "choose_parts"), ("choose_files", "choose_files")):
+            if getattr(exc, attr, None):
+                body[field] = getattr(exc, attr)
+        return body
+
+    @app.post("/api/projects/files/link")
+    def api_project_file_link():
+        payload = request.get_json(silent=True) or {}
+        project = project_by_key(str(payload.get("key") or ""))
+        if project is None:
+            return jsonify({"error": "unknown project"}), 404
+        name = str(payload.get("item") or "")
+        if not project_files.item_by_id(cfg, name) and not project_files.group_by_id(cfg, name):
+            return jsonify({"error": "unknown project file: %s" % name}), 400
+        file = str(payload.get("file") or "")
+        if file:
+            try:
+                file = folder_file_path(project, file).name
+            except LookupError as exc:
+                return jsonify({"error": str(exc)}), 404
+        path = project_note(project)
+        if not path:
+            return jsonify({"error": "note missing"}), 404
+        with mutex:
+            with locking.file_lock(lock_file):
+                text, newline, bom, encoding = notes.read_text(path)
+                data, _raw, body = notes.split_frontmatter(text)
+                data = data if isinstance(data, dict) else {}
+                links = data.get("files") if isinstance(data.get("files"), dict) else {}
+                links = dict(links)
+                if file:
+                    links[name] = file
+                else:
+                    links.pop(name, None)
+                if links:
+                    data["files"] = links
+                else:
+                    data.pop("files", None)
+                notes.write_text(path, notes.dump_frontmatter(data) + body, newline, bom, encoding)
+        return jsonify({"item": name, "file": file})
+
+    @app.post("/api/projects/folder_file/open")
+    def api_project_folder_file_open():
+        payload = request.get_json(silent=True) or {}
+        project = project_by_key(str(payload.get("key") or ""))
+        if project is None:
+            return jsonify({"error": "unknown project"}), 404
+        try:
+            path = folder_file_path(project, payload.get("name"))
+        except LookupError as exc:
+            return jsonify({"error": str(exc)}), 404
+        try:
+            if payload.get("reveal"):
+                (app.config.get("REVEALER") or reveal_file)(str(path))
+            else:
+                (app.config.get("LAUNCHER") or launcher)(str(path))
+        except OSError as exc:
+            return jsonify({"error": str(exc)}), 500
+        return jsonify({"launched": str(path)})
 
     @app.post("/api/projects/files/choose")
     def api_project_file_choose():
@@ -4517,7 +4705,7 @@ def create_app(
         except FileNotFoundError as exc:
             return jsonify({"error": str(exc)}), 404
         rows = project_files.status(
-            cfg, project.get("folder") or "", project_file_tokens(project), project_frontmatter(project)
+            cfg, project.get("folder") or "", project_file_tokens(project), project_frontmatter(project), project_numbers(project)
         )
         row = next((r for r in rows if r.get("group") and r["group"]["id"] == group["id"]), {})
         return jsonify({"group": group["id"], "choice": value, "file": row.get("file", ""), "exists": row.get("exists", False), "error": row.get("error", "")})

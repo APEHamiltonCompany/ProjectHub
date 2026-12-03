@@ -730,6 +730,9 @@
     if (action === "task-launch") { return launchTask(target); }
     if (action === "task-email") { return emailTask(target); }
     if (action === "project-file-open") { return openProjectFile(target); }
+    if (action === "project-file-link") { return linkProjectFile(target); }
+    if (action === "folder-file-open") { event.preventDefault(); return openFolderFile(target, false); }
+    if (action === "folder-file-reveal") { return openFolderFile(target, true); }
     if (action === "stage-bulk") { return bulkStage(target); }
     if (action === "archive-selected") { return archiveSelected(target); }
     if (action === "import-scan") { return importScan(target); }
@@ -740,6 +743,9 @@
     if (action === "owner-flag-dismiss") {
       return post("/api/owner-flags/dismiss", { key: target.getAttribute("data-key") || "" }).then(function () { window.location.reload(); }).catch(fail);
     }
+    if (action === "project-reassign") { var rbox = document.getElementById("project-reassign-box"); rbox.hidden = !rbox.hidden; return; }
+    if (action === "project-reassign-cancel") { document.getElementById("project-reassign-box").hidden = true; return; }
+    if (action === "project-reassign-send") { return projectReassignSend(target); }
     if (action === "team-reassign") { return teamReassignOpen(target); }
     if (action === "team-reassign-cancel") { document.getElementById("team-reassign-box").hidden = true; return; }
     if (action === "team-reassign-send") { return teamReassignSend(target); }
@@ -1198,6 +1204,14 @@
       }
     }).catch(function (error) {
       busy(button, false);
+      if (error && error.data && error.data.choose_files) {
+        return askFileOpen(button, error.data.choose_files, function (extra) {
+          return post("/api/projects/files/open", Object.assign({
+            key: button.getAttribute("data-key"),
+            item: button.getAttribute("data-item")
+          }, extra));
+        });
+      }
       if (error && error.data && error.data.choose_parts) {
         return askPartChoice(button, error.data.choose_parts, function (chosen) {
           return post("/api/projects/files/open", {
@@ -1334,6 +1348,17 @@
     post("/api/team/reassign", { key: teamPick.key, from: teamPick.from, to: to }).then(function () {
       toast("Reassign request sent to " + to);
       window.location.reload();
+    }).catch(function (error) { busy(button, false); fail(error); });
+  }
+
+  function projectReassignSend(button) {
+    var to = document.getElementById("project-reassign-to").value;
+    if (!to) { return; }
+    if (!window.confirm("Ask " + to + " to take over this project?\n\nThey get a request on their hub. When they accept, the folder moves to them and your copy goes to _Reassigned.")) { return; }
+    busy(button, true);
+    post("/api/project/reassign", { key: button.getAttribute("data-key"), to: to }).then(function () {
+      toast("Reassign request sent to " + to);
+      window.setTimeout(function () { window.location.reload(); }, 800);
     }).catch(function (error) { busy(button, false); fail(error); });
   }
 
@@ -1694,6 +1719,14 @@
       launchOpened(button, data);
     }).catch(function (error) {
       busy(button, false);
+      if (error && error.data && error.data.choose_files) {
+        return askFileOpen(button, error.data.choose_files, function (extra) {
+          return post("/api/task/launch", Object.assign({
+            key: button.getAttribute("data-key"),
+            task_id: button.getAttribute("data-task-id")
+          }, extra));
+        });
+      }
       if (error && error.data && error.data.choose_parts) { return askPartChoice(button, error.data.choose_parts); }
       if (error && error.data && error.data.choose) { return askFileChoice(button, error.data.choose); }
       fail(error);
@@ -1831,6 +1864,161 @@
       });
     });
     generate.focus();
+  }
+
+  function fileModal(id, heading) {
+    var old = document.getElementById(id);
+    if (old) { old.remove(); }
+    var modal = document.createElement("div");
+    modal.id = id;
+    modal.className = "modal";
+    var card = document.createElement("div");
+    card.className = "modal-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-label", heading);
+    var head = document.createElement("div");
+    head.className = "modal-head";
+    var title = document.createElement("h2");
+    title.textContent = heading;
+    head.appendChild(title);
+    card.appendChild(head);
+    var list = document.createElement("ul");
+    list.className = "file-list file-pick";
+    card.appendChild(list);
+    var foot = document.createElement("div");
+    foot.className = "modal-foot";
+    card.appendChild(foot);
+    modal.appendChild(card);
+    function onKey(event) { if (event.key === "Escape") { close(); } }
+    function close() {
+      document.removeEventListener("keydown", onKey);
+      modal.remove();
+    }
+    modal.addEventListener("click", function (event) { if (event.target === modal) { close(); } });
+    document.addEventListener("keydown", onKey);
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "btn";
+    cancel.textContent = "Cancel";
+    cancel.addEventListener("click", close);
+    foot.appendChild(cancel);
+    document.body.appendChild(modal);
+    return { card: card, list: list, foot: foot, close: close, cancel: cancel };
+  }
+
+  function fileRow(list, name, detail, label, onPick) {
+    var li = document.createElement("li");
+    var text = document.createElement("div");
+    var strong = document.createElement("div");
+    strong.className = "file-name";
+    strong.textContent = name;
+    text.appendChild(strong);
+    if (detail) {
+      var small = document.createElement("div");
+      small.className = "small muted";
+      small.textContent = detail;
+      text.appendChild(small);
+    }
+    var pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "btn small";
+    pick.textContent = label;
+    pick.addEventListener("click", function () { onPick(pick); });
+    li.appendChild(text);
+    li.appendChild(pick);
+    list.appendChild(li);
+    return pick;
+  }
+
+  function askFileOpen(button, files, send) {
+    var ui = fileModal("file-open-modal", "Which file?");
+    files.forEach(function (file, index) {
+      var pick = fileRow(ui.list, file.name, [file.label, file.modified].filter(Boolean).join(" \u00b7 "), "Open", function (el) {
+        busy(el, true);
+        send({ file: file.name }).then(function (data) {
+          ui.close();
+          launchOpened(button, data);
+        }).catch(function (error) { busy(el, false); fail(error); });
+      });
+      if (index === 0) { window.setTimeout(function () { pick.focus(); }, 0); }
+    });
+    var create = document.createElement("button");
+    create.type = "button";
+    create.className = "btn";
+    create.textContent = "Create new from template";
+    ui.foot.insertBefore(create, ui.cancel);
+    function createWith(extra) {
+      busy(create, true);
+      return send(Object.assign({ create: true }, extra)).then(function (data) {
+        ui.close();
+        launchOpened(button, data);
+      }).catch(function (error) {
+        busy(create, false);
+        var data = error && error.data;
+        if (data && data.choose_parts) {
+          ui.close();
+          return askPartChoice(button, data.choose_parts, function (chosen) { return send({ parts: chosen }); });
+        }
+        if (data && data.choose) { return chooseThenCreate(data.choose); }
+        fail(error);
+      });
+    }
+    function chooseThenCreate(group) {
+      var select = document.createElement("select");
+      select.className = "launch-choice";
+      [{ id: "", label: "Choose " + group.label.toLowerCase() + "\u2026" }].concat(group.options).forEach(function (option) {
+        var el = document.createElement("option");
+        el.value = option.id;
+        el.textContent = option.label;
+        select.appendChild(el);
+      });
+      select.addEventListener("change", function () {
+        if (!select.value) { return; }
+        select.disabled = true;
+        post("/api/projects/files/choose", { key: button.getAttribute("data-key"), group: group.id, option: select.value })
+          .then(function () { select.remove(); createWith({}); })
+          .catch(function (error) { select.disabled = false; fail(error); });
+      });
+      ui.foot.insertBefore(select, create);
+      select.focus();
+    }
+    create.addEventListener("click", function () { createWith({}); });
+  }
+
+  function linkProjectFile(button) {
+    var key = button.getAttribute("data-key");
+    var item = button.getAttribute("data-item");
+    var names = Array.prototype.slice.call(document.querySelectorAll('#folder-files [data-action="folder-file-open"]'))
+      .map(function (el) { return el.getAttribute("data-name"); });
+    if (!names.length) { toast("No files in this project's folder"); return; }
+    var ui = fileModal("file-link-modal", "Link existing file: " + button.getAttribute("data-label"));
+    function save(file, el) {
+      busy(el, true);
+      post("/api/projects/files/link", { key: key, item: item, file: file }).then(function () {
+        ui.close();
+        toast(file ? "Linked " + file : "Link cleared");
+        window.setTimeout(function () { window.location.reload(); }, 400);
+      }).catch(function (error) { busy(el, false); fail(error); });
+    }
+    names.forEach(function (name) {
+      fileRow(ui.list, name, "", "Link", function (el) { save(name, el); });
+    });
+    if (button.getAttribute("data-linked")) {
+      var clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "btn";
+      clear.textContent = "Clear link";
+      clear.addEventListener("click", function () { save("", clear); });
+      ui.foot.insertBefore(clear, ui.cancel);
+    }
+  }
+
+  function openFolderFile(button, reveal) {
+    var name = button.getAttribute("data-name");
+    post("/api/projects/folder_file/open", { key: button.getAttribute("data-key"), name: name, reveal: reveal })
+      .then(function () { toast((reveal ? "Showing " : "Opened ") + name); })
+      .catch(fail);
   }
 
   function setLaunch(button) {

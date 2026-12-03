@@ -97,7 +97,10 @@ def is_empty(value) -> bool:
 
 def is_not_applicable(value) -> bool:
     """True when the note marks the field as deliberately not applicable."""
-    return str(value).strip().lower() == NOT_APPLICABLE
+    return re.sub(r"[\s./\\_-]+", "", str(value if value is not None else "").lower()) in NOT_APPLICABLE_FORMS
+
+
+NOT_APPLICABLE_FORMS = {"na", "notapplicable", "nonapplicable", "none", "notneeded", "nolink"}
 
 
 def missing_links(frontmatter: dict, expected) -> list[str]:

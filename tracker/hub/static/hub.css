@@ -834,6 +834,10 @@ a.chip:hover { text-decoration: none; border-color: var(--accent); color: var(--
 .link-list li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .link-list li a { overflow-wrap: anywhere; }
 .link-list li .btn { margin-left: auto; }
+.missing-links { margin-bottom: 8px; }
+.missing-link .link-item { flex: 0 0 9.5em; }
+.missing-link .link-missing-url { flex: 1 1 auto; min-width: 0; }
+.missing-link .btn { margin-left: 0; }
 .link-icon {
   flex: 0 0 auto;
   font-size: 9px;
@@ -854,6 +858,11 @@ a.chip:hover { text-decoration: none; border-color: var(--accent); color: var(--
 .email-list li, .file-list li { border-bottom: 1px solid var(--line); padding-bottom: 6px; font-size: 12.5px; }
 .email-list li:last-child, .file-list li:last-child { border-bottom: none; padding-bottom: 0; }
 .file-list li { display: flex; gap: 8px; align-items: baseline; }
+.file-list a.file-name { color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.file-list a.file-name:hover { text-decoration: underline; }
+.file-list .icon-btn { width: 22px; height: 22px; font-size: 11px; vertical-align: middle; }
+.project-file-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }
+.file-pick li { justify-content: space-between; align-items: center; }
 .file-name { overflow-wrap: anywhere; }
 
 .note-lines { font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; }
