@@ -357,9 +357,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 }
 .panel-head h2 a { color: var(--text); }
 .panel-head .small { margin-left: auto; }
-section[data-fold] > .panel-head { cursor: pointer; user-select: none; }
+section[data-fold] > .panel-head, section[data-fold] > .pending-head { cursor: pointer; user-select: none; }
 section.folded > .panel-head { margin-bottom: 0; }
-section.folded > :not(.panel-head) { display: none !important; }
+section.folded > :not(.panel-head):not(.pending-head) { display: none !important; }
 .note-readonly { white-space: pre-wrap; word-break: break-word; font-size: 12px; background: var(--bg, transparent); padding: 10px; border-radius: 6px; max-height: 70vh; overflow: auto; }
 .fold-toggle { border: 0; background: none; padding: 0 2px; font-size: 14px; line-height: 1; color: var(--muted); cursor: pointer; }
 

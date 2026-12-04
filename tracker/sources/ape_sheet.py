@@ -21,7 +21,7 @@ PLACEHOLDERS = {"", "na", "n/a", "-", "none", "#lab id#"}
 INITIALS_RE = re.compile(r"^[A-Z]{2,3}$")
 TOKEN_RE = re.compile(r"[^A-Za-z]+")
 STATUS_NUMBER_RE = re.compile(r"^\s*(\d{1,2})")
-LEVEL_RE = re.compile(r"^\s*(L[123])\b", re.I)
+LEVEL_RE = re.compile(r"^\s*(L[1-4]R?)\b", re.I)
 HUB_STAGE_GROUPS = {
     "pre-kickoff": 1,
     "design": 2,
@@ -1016,11 +1016,14 @@ def sheet_pending(
         if group is not None and group >= 4:
             continue
         keys = _key_sets(row.get("keys") or {})
+        message_id = _message_id(row)
+        known = (pending or {}).get(message_id)
+        if known is not None and known.get("source") == "sheet" and not (known.get("parsed") or {}).get("level"):
+            known.setdefault("parsed", {})["level"] = _level(row.get("level", ""))
         if _overlaps(keys, matched) or _overlaps(keys, taken) or _overlaps(keys, completed):
             continue
         if same_job_elsewhere(keys, ids, owned, waiting, dismissed):
             continue
-        message_id = _message_id(row)
         if message_id in (pending or {}) or message_id in result:
             continue
         waiting |= job_ids(keys, ids)

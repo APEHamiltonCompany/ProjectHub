@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import secrets
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,12 @@ CUSTOM_RE = re.compile(r"^020\d{4}$")
 COPY_TAIL_RE = re.compile(r"(?:\s*-\s*copy|\s*\(\d+\)|\s*\(\d{4}-\d{2}-\d{2}(?: \d+)?\))+$", re.I)
 DATE_TAIL_RE = re.compile(r"\s*\((\d{4}-\d{2}-\d{2})(?: \d+)?\)$")
 SKIP_DIRS = {"_reassigned", "_archive", ".obsidian", ".git"}
+PART_NUMBER_RE = re.compile(r"\s*(020\d{4})(?:\s*-\s*(\d{3})(?!\d))?")
+PART_FORM_RE = re.compile(r"(?<!\d)(020\d{4})(?!\d)((?:\s*[-_&]\s*-?\s*\d{3}(?!\d))*)")
+DASH_RE = re.compile(r"(?<!\d)(\d{3})(?!\d)")
+SUBJECT_PART_RE = re.compile(r"(?<!\d)(020\d{4})(?:-(\d{3}))?(?!\d)")
+DUP_TAIL_RE = re.compile(r"(?:\s*-\s*copy|\s*\(\d+\))+$", re.I)
+FORM_LABELS = ("Same part and dash number", "Part number only", "Other dash number")
 
 
 def targets(cfg: dict) -> dict[str, Path]:
@@ -306,3 +313,139 @@ def message(summary: dict) -> str:
     if summary.get("failed"):
         parts.append("not copied: %s" % "; ".join(summary["failed"][:5]))
     return "; ".join(parts) or "no compliance pages found"
+
+
+def split_part(number: str) -> tuple[str, str]:
+    """'0207852-001' -> ('0207852', '001'); '0207777' -> ('0207777', ''); not a 020 part -> ('', '')."""
+    match = PART_NUMBER_RE.match(str(number or ""))
+    return (match.group(1), match.group(2) or "") if match else ("", "")
+
+
+def subject_parts(subject: str) -> list[str]:
+    """020 parts in an assignment subject's part field: 'Project Assignment - GSK | SO-1 | 0206618, 0207840 | x | L1R'
+    -> ['0206618', '0207840']. Subjects not in the assignment layout give nothing."""
+    fields = str(subject or "").split("|")
+    if len(fields) < 4:
+        return []
+    return [base + ("-" + dash if dash else "") for base, dash in SUBJECT_PART_RE.findall(fields[2])]
+
+
+def repeat_parts(subjects, extra=()) -> list[str]:
+    """The project's repeat parts: 020s from assignment subjects, then any added by hand, without duplicates."""
+    found: list[str] = []
+    for part in [p for subject in subjects or () for p in subject_parts(subject)] + [str(p) for p in extra or ()]:
+        base, dash = split_part(part)
+        number = base + ("-" + dash if dash else "") if base else ""
+        if number and number not in found:
+            found.append(number)
+    return found
+
+
+def form_parts(name: str) -> dict[str, set[str]]:
+    """020 numbers in a form name with their dash numbers: 'APE Part 0207536-001_002_003 Compliance' ->
+    {'0207536': {'001', '002', '003'}}; 'APE Part 0207353 Compliance' -> {'0207353': set()}."""
+    stem = VERSION_TEXT_RE.sub(" ", COPY_TAIL_RE.sub("", Path(name).stem))
+    found: dict[str, set[str]] = {}
+    for base, tail in PART_FORM_RE.findall(stem):
+        found.setdefault(base, set()).update(DASH_RE.findall(tail))
+    return found
+
+
+def part_form_rank(part: str, name: str) -> int | None:
+    """0 same part and dash number, 1 the form has the part number only, 2 another dash number; None if not this part."""
+    base, dash = split_part(part)
+    dashes = form_parts(name).get(base) if base else None
+    if dashes is None:
+        return None
+    if not dashes:
+        return 0 if not dash else 1
+    return 0 if dash in dashes else 2
+
+
+def _part_form_entries(folder: Path, part: str, history: bool) -> list[dict]:
+    try:
+        listing = list(os.scandir(notes.lp(folder))) if notes.lp(folder).is_dir() else []
+    except OSError:
+        listing = []
+    found = []
+    for item in listing:
+        name = item.name
+        if not item.is_file() or not is_sheet_name(name) or (DUP_TAIL_RE if history else COPY_TAIL_RE).search(Path(name).stem):
+            continue
+        rank = part_form_rank(part, name)
+        if rank is None:
+            continue
+        label = FORM_LABELS[rank] if rank or split_part(part)[1] else "Same part number"
+        found.append({
+            "name": name, "file": "%s/%s" % (HISTORY_DIR, name) if history else name, "where": "history" if history else "main",
+            "rank": rank, "label": label, "version": version(name), "mtime": item.stat().st_mtime, "older": history,
+        })
+    return found
+
+
+def find_part_forms(cfg: dict, part: str) -> list[dict]:
+    """Saved Custom Parts forms for one 020 part: the newest version of each form first (best match first), then the
+    older options - older versions in the main folder and everything in Previous Versions. Copies ('- Copy', '(2)')
+    are left out."""
+    folder = targets(cfg)["custom"]
+    if not notes.lp(folder).is_dir():
+        raise FileNotFoundError("Custom Parts folder not reachable: %s" % folder)
+    main = _part_form_entries(folder, part, False)
+    best: dict[str, dict] = {}
+    for entry in main:
+        key = family(entry["name"])
+        if key not in best or (entry["version"], entry["mtime"]) > (best[key]["version"], best[key]["mtime"]):
+            best[key] = entry
+    newest = {id(entry) for entry in best.values()}
+    for entry in main:
+        if id(entry) not in newest:
+            entry["older"] = True
+            entry["label"] += " \u00b7 older version"
+    history = _part_form_entries(folder / HISTORY_DIR, part, True)
+    for entry in history:
+        entry["label"] += " \u00b7 Previous Versions"
+    forms = sorted(main + history, key=lambda e: (e["older"], e["rank"], tuple(-v for v in e["version"]), -e["mtime"]))
+    return [
+        dict(e, version=".".join(str(v) for v in e["version"]) if e["version"] != (0,) else "",
+             modified=datetime.fromtimestamp(e["mtime"]).strftime("%Y-%m-%d"))
+        for e in forms
+    ]
+
+
+def forms_in_folder(part: str, names) -> list[str]:
+    """Compliance forms among a project folder's file names that are for this part (same dash number or part only)."""
+    return sorted(name for name in names or () if is_sheet_name(name) and part_form_rank(part, name) in (0, 1))
+
+
+def copy_part_form(cfg: dict, name: str, folder: str | Path) -> tuple[Path, bool]:
+    """Copy one saved Custom Parts form ('name' or 'Previous Versions/name') into a project folder under its own
+    name. Never overwrites."""
+    parts = [part for part in re.split(r"[\\/]", str(name or ""))]
+    sub = parts[0] if len(parts) == 2 and parts[0].lower() == HISTORY_DIR.lower() else ""
+    name = parts[-1]
+    if len(parts) > (2 if sub else 1) or not name or name in (".", "..") or not is_sheet_name(name):
+        raise ValueError("not a compliance form: %s" % "/".join(parts))
+    source = targets(cfg)["custom"] / (HISTORY_DIR if sub else "") / name
+    if not notes.lp(source).is_file():
+        raise FileNotFoundError("form not found in Custom Parts: %s" % name)
+    folder = Path(folder)
+    if not notes.lp(folder).is_dir():
+        raise FileNotFoundError("project folder not found: %s" % folder)
+    target = folder / name
+    if notes.lp(target).exists():
+        return target, False
+    tmp = folder / ("%s.%s.tmp" % (name, secrets.token_hex(4)))
+    try:
+        shutil.copy2(notes.lp(source), notes.lp(tmp))
+        try:
+            os.link(notes.lp(tmp), notes.lp(target))
+        except FileExistsError:
+            return target, False
+        except OSError:
+            if notes.lp(target).exists():
+                return target, False
+            os.replace(notes.lp(tmp), notes.lp(target))
+    finally:
+        if notes.lp(tmp).exists():
+            os.remove(notes.lp(tmp))
+    return target, True

@@ -24,7 +24,7 @@ import shutil
 import secrets
 from pathlib import Path
 
-from . import docx_fill, matcher, notes, project_context
+from . import docx_fill, matcher, notes, project_context, rules
 
 NONE = "none"
 NONE_LABEL = "None"
@@ -91,6 +91,7 @@ def specs(cfg: dict) -> tuple[list[dict], dict[str, dict]]:
                 "part_name": str(entry.get("part_name") or "").strip(),
                 "fill": entry.get("fill") if isinstance(entry.get("fill"), dict) else {},
                 "match": _match_patterns(entry, item_id),
+                "levels": [str(level).strip().upper() for level in entry.get("levels") or [] if str(level).strip()],
             }
         )
     groups: dict[str, dict] = {}
@@ -102,6 +103,8 @@ def specs(cfg: dict) -> tuple[list[dict], dict[str, dict]]:
                 "id": str(group_id),
                 "label": str(entry.get("label") or group_id),
                 "none_allowed": bool(entry.get("none_allowed", False)),
+                "default": str(entry.get("default") or "").strip(),
+                "repeat": str(entry.get("repeat") or "").strip(),
                 "options": options,
             }
     for item in items:
@@ -110,6 +113,8 @@ def specs(cfg: dict) -> tuple[list[dict], dict[str, dict]]:
                 "id": item["group"],
                 "label": item["group"].replace("_", " ").capitalize(),
                 "none_allowed": False,
+                "default": "",
+                "repeat": "",
                 "options": [option for option in items if option["group"] == item["group"]],
             }
     return items, groups
@@ -536,7 +541,24 @@ def groups_for_ui(cfg: dict) -> list[dict]:
             "id": group["id"],
             "label": group["label"],
             "none_allowed": group["none_allowed"],
-            "options": [{"id": item["id"], "label": item["label"]} for item in group["options"]],
+            "default": group["default"],
+            "repeat": group["repeat"] or (REPEAT_FORMS if group["id"] == "project_document" else ""),
+            "options": [{"id": item["id"], "label": item["label"], "levels": item["levels"]} for item in group["options"]],
         }
         for group in specs(cfg)[1].values()
     ]
+
+
+REPEAT_FORMS = "repeat_forms"
+
+
+def default_choice(group: dict, level: str) -> str:
+    """Option preselected for a project level: the group's repeat pick on L#R, else the option listing the
+    level, else the group default."""
+    base, repeat = rules.parse_level(level)
+    if repeat and group.get("repeat"):
+        return group["repeat"]
+    for option in group.get("options") or []:
+        if base and base in (option.get("levels") or []):
+            return option["id"]
+    return group.get("default") or ""

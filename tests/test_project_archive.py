@@ -140,6 +140,28 @@ class ArchivedTrackerRunTests(unittest.TestCase):
         self.assertFalse(third[key].get("archived"))
         self.assertEqual(third[key]["level"], "L3")
 
+    def sheet_rows(self):
+        def row(so, level):
+            return {"tab": "Active", "row": 5, "level": level, "so": so, "ae": "",
+                    "keys": {"so": [so], "qte": [], "project_no": []}}
+        return {"ok": True, "rows": [row("SO-100001", "L2R"), row("SO-100002", "L1R")], "my_initials": ""}
+
+    def test_sheet_level_fills_quiet_and_archived_projects(self):
+        for folder in (self.active, self.done):
+            (folder / (folder.name + ".md")).write_text("---\nlevel: ''\n---\n", encoding="utf-8")
+        with mock.patch.object(tracker_mod.ape_sheet, "load", return_value=dict(self.sheet_rows(), ok=False)):
+            first = self.run_tracker()
+        self.assertEqual(first["SO-100001"]["level"], "")
+        state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        state["archived_projects"] = {"SO-100002": {"rel": matcher.relative_folder(self.vault, self.done), "at": "2026-11-20T10:00:00"}}
+        self.state_path.write_text(json.dumps(state), encoding="utf-8")
+        with mock.patch.object(tracker_mod.ape_sheet, "load", return_value=self.sheet_rows()):
+            second = self.run_tracker()
+        self.assertEqual(second["SO-100001"]["level"], "L2R")
+        self.assertTrue(second["SO-100002"]["archived"])
+        self.assertEqual(second["SO-100002"]["level"], "L1R")
+        self.assertIn("level: ''", (self.active / (self.active.name + ".md")).read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

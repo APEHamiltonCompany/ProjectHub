@@ -65,6 +65,15 @@ class SubjectTests(unittest.TestCase):
         self.assertEqual(parsed["qte"], ["QTE-056793"])
         self.assertEqual(parsed["project_no"], "0207852")
 
+    def test_repeat_level(self):
+        from tracker.sources import ape_sheet
+
+        subject = "Project Assignment - Veracyte | SO-299992 | 0207353-001 | KF HHS Adapter | L1R"
+        self.assertEqual(matcher.parse_assignment_subject(subject)["level"], "L1R")
+        self.assertEqual(ape_sheet._level("L1R"), "L1R")
+        self.assertEqual(ape_sheet._level("L2"), "L2")
+        self.assertEqual(ape_sheet._level("MFS"), "")
+
     def test_keys(self):
         keys = matcher.extract_keys("SO-295298 0207779-001 QTE-056793")
         self.assertEqual(keys["so"], {"SO-295298"})

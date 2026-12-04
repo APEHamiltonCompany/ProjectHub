@@ -388,6 +388,9 @@ class ApeSheetTests(unittest.TestCase):
         self.assertEqual(ape_sheet.sheet_pending(rows, "AZ", [project], dismissed, now), {})
         taken = {"other": {"status": "new", "parsed": {"so": ["SO-222222"]}}}
         self.assertEqual(ape_sheet.sheet_pending(rows, "AZ", [project], taken, now), {})
+        stale = {"sheet-SO-222222": {"status": "new", "source": "sheet", "parsed": {"so": ["SO-222222"], "level": ""}}}
+        self.assertEqual(ape_sheet.sheet_pending(rows, "AZ", [project], stale, now), {})
+        self.assertEqual(stale["sheet-SO-222222"]["parsed"]["level"], "L3")
 
     def test_load_missing_path(self):
         cfg = sheet_cfg(self.root / "missing.xlsx", self.copy_dir)

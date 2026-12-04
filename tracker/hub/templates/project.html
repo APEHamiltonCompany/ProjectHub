@@ -305,6 +305,29 @@
       {% include "_gantt.html" %}
     </section>
 
+    {% if repeat_project %}
+    <section class="panel">
+      <div class="panel-head"><h2>Repeat parts</h2><span class="small muted">{{ repeat_parts|length }}</span></div>
+      {% if repeat_parts %}
+      <table class="ts-table custom-parts">
+        <thead><tr><th>Part number</th><th>Compliance form</th><th></th></tr></thead>
+        <tbody>
+          {% for part in repeat_parts %}
+          <tr>
+            <td>{{ part.part_number }}</td>
+            <td>{% if part.forms %}<span class="small" title="{{ part.forms|join(', ') }}">in project</span>{% else %}<span class="small muted">not in project</span>{% endif %}</td>
+            <td><button type="button" class="btn small" data-action="part-forms" data-key="{{ project.key }}" data-part="{{ part.part_number }}">Find form</button></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="muted small">No 020 in the assignment subject</p>
+      {% endif %}
+      <p class="small"><input type="text" id="repeat-part-input" placeholder="020XXXX-XXX" aria-label="Part number">
+        <button type="button" class="btn small" data-action="part-forms" data-key="{{ project.key }}" data-input="repeat-part-input">Find form</button></p>
+    </section>
+    {% else %}
     <section class="panel">
       <div class="panel-head"><h2>Custom parts</h2><span class="small muted">{{ custom_parts|length }}</span></div>
       {% if custom_parts %}
@@ -326,6 +349,7 @@
       <p class="muted small">No custom parts yet - run the CPR check in WireDiagramBuilder</p>
       {% endif %}
     </section>
+    {% endif %}
 
     <section class="panel">
       <div class="panel-head"><h2>Emails</h2><span class="small muted">{{ emails|length }}</span></div>

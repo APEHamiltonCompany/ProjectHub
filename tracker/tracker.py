@@ -1467,6 +1467,11 @@ def build_snapshot(
             rows.append(
                 dict(
                     frozen[project.key],
+                    level=resolve_level(
+                        str(frozen[project.key].get("level") or ""),
+                        str(sheet_row.get("level") or ""),
+                        str((frozen[project.key].get("sheet") or {}).get("level") or ""),
+                    ),
                     folder=project.folder,
                     note_path=project.note_path,
                     emails=emails or list(frozen[project.key].get("emails") or []),
@@ -1830,6 +1835,12 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
                 project_triggers["assignment"] = date.fromisoformat(sp["created"][:10])
             except ValueError:
                 pass
+        note_level = project.level
+        project.level = resolve_level(
+            project.level,
+            str((sheet_matches.get(project.key) or {}).get("level") or ""),
+            str((info.get(project.key) or {}).get("level") or ""),
+        )
         if not project_triggers and not sp:
             continue
         email_rows = merge_timelines(
@@ -1845,12 +1856,6 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
         project.schedule_source = schedule_source
         project.schedule_mine = (
             any(ms_project.is_me(person, cfg) for person in sp.get("people") or ()) if sp else None
-        )
-        note_level = project.level
-        project.level = resolve_level(
-            project.level,
-            str((sheet_matches.get(project.key) or {}).get("level") or ""),
-            str((info.get(project.key) or {}).get("level") or ""),
         )
         tasks, stage = build_tasks(
             project, project_triggers, rules, holidays, today, schedule=schedule,

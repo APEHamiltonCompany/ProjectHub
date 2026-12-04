@@ -1,6 +1,6 @@
 {% if trt_rows %}
-<details class="panel collapsible trt-requests" open>
-  <summary><span>TRT requests</span><span class="small muted">{{ trt_rows|length }}</span></summary>
+<section class="panel trt-requests" data-fold="trt" data-fold-open>
+  <div class="panel-head"><h2>TRT requests</h2><span class="small muted">{{ trt_rows|length }}</span></div>
   {% for entry in trt_rows %}
   {% set sheet = entry.sheet or {} %}
   <section class="pending" data-trt-id="{{ entry.id }}">
@@ -37,5 +37,5 @@
     {% endif %}
   </section>
   {% endfor %}
-</details>
+</section>
 {% endif %}
