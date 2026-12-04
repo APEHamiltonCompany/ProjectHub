@@ -6,7 +6,7 @@ buckets: [Pre-Kickoff, Pre-Fabrication, Fabrication, System Test, Closeout, Comp
 # When a subject matches several, the later bucket wins; ties go to the first listed.
 # A project sits in the furthest bucket any of its emails reached.
 triggers:
-  - {id: assignment, label: Project assignment, stage: Pre-Kickoff, keywords: ['Project Assignment -'], no_reply: true}
+  - {id: assignment, label: Project assignment, stage: Pre-Kickoff, keywords: ['Project Assignment -'], no_reply: true, at_start: true}
   # id_keywords: whole word, and only when the subject also has an SO, QTE or 020 number ("SO-268679 - Pfizer KO Schedule").
   - {id: kickoff, label: Kickoff, stage: Pre-Fabrication, keywords: [kickoff, kick off, kick-off], id_keywords: [KO]}
   - {id: internal_design_review, label: Internal design review, stage: Pre-Fabrication, keywords: [internal design review, internal review, DR internal, internal DR]}

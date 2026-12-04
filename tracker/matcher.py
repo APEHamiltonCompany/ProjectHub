@@ -120,7 +120,7 @@ def select_note(folder: str | Path) -> Optional[str]:
     return str(max(md_files, key=lambda p: notes.lp(p).stat().st_mtime))
 
 
-def project_from_folder(folder: str | Path, customer: str = "") -> Project:
+def project_from_folder(folder: str | Path, customer: str = "", group: str = "") -> Project:
     folder = Path(folder)
     name = folder.name
     note_path = select_note(folder)
@@ -156,6 +156,8 @@ def project_from_folder(folder: str | Path, customer: str = "") -> Project:
     project.so = sorted(keys["so"])
     project.qte = sorted(keys["qte"])
     project.project_no = sorted(keys["project_no"])[0] if keys["project_no"] else ""
+    if group:
+        project.customer = "%s - %s" % (customer, group)
     if not project.customer:
         project.customer = customer or name.split("  ")[0].split(" SO-")[0].split(" QTE-")[0].strip()
     return project
@@ -191,7 +193,8 @@ def project_dirs(
 
     customer/so: a vault child whose name has an SO/QTE/project number is a (legacy flat)
     project; every other child is a customer folder. Its subfolders are projects when their
-    name has an SO/QTE/project number or they hold a .md note (skips Logs, BACKUP, ...).
+    name has an SO/QTE/project number or they hold a .md note (skips Logs, BACKUP, ...). Any other
+    subfolder is a group (Genentech/Proteus): its subfolders with a number are projects too.
     flat: children are projects unless they look like customer folders (is_customer_dir)."""
     vault = Path(vault)
     excluded = {name.strip().lower() for name in exclude_folders or []}
@@ -204,11 +207,11 @@ def project_dirs(
         else:
             customer = is_customer_dir(entry)
         if customer:
-            rows.extend(
-                (sub, entry.name)
-                for sub in _subdirs(entry, excluded)
-                if layout != LAYOUT_CUSTOMER or has_keys(extract_keys(sub.name)) or select_note(sub)
-            )
+            for sub in _subdirs(entry, excluded):
+                if layout != LAYOUT_CUSTOMER or has_keys(extract_keys(sub.name)) or select_note(sub):
+                    rows.append((sub, entry.name))
+                else:
+                    rows.extend((inner, entry.name) for inner in _subdirs(sub, excluded) if has_keys(extract_keys(inner.name)))
         else:
             rows.append((entry, ""))
     return rows
@@ -225,8 +228,25 @@ def build_projects(
     vault: str | Path, exclude_folders: Iterable[str] = (), layout: str = LAYOUT_FLAT
 ) -> list[Project]:
     return [
-        project_from_folder(folder, customer)
+        project_from_folder(folder, customer, folder_group(folder, customer))
         for folder, customer in project_dirs(vault, exclude_folders, layout)
+    ]
+
+
+def folder_group(folder: str | Path, customer: str) -> str:
+    """The group folder between the customer folder and the project (Genentech/Proteus/SO-...), or ""."""
+    parent = Path(folder).parent.name
+    return parent if customer and parent and parent != customer else ""
+
+
+def group_dirs(customer_folder: str | Path) -> list[Path]:
+    """Group folders under a customer folder: no number, no .md note, at least one numbered subfolder."""
+    return [
+        sub
+        for sub in _subdirs(Path(customer_folder), set())
+        if not has_keys(extract_keys(sub.name))
+        and not select_note(sub)
+        and any(has_keys(extract_keys(inner.name)) for inner in _subdirs(sub, set()))
     ]
 
 
@@ -347,8 +367,8 @@ def folder_name_for(
 
 
 def split_folder(raw: str) -> list[str]:
-    """Split a vault-relative project folder ("Name" or "Customer/Name"); [] if invalid."""
+    """Split a vault-relative project folder ("Name", "Customer/Name" or "Customer/Group/Name"); [] if invalid."""
     parts = [p.strip() for p in re.split(r"[\\/]", str(raw or ""))]
-    if not 1 <= len(parts) <= 2 or any(p in ("", ".", "..") for p in parts):
+    if not 1 <= len(parts) <= 3 or any(p in ("", ".", "..") for p in parts):
         return []
     return [sanitize_name(p) for p in parts]

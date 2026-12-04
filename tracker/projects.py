@@ -154,7 +154,9 @@ def create_from_pending(
     if not parts:
         raise ValueError("invalid folder name: %r" % raw)
     name = parts[-1]
-    parent = _existing_child(vault, parts[0]) if len(parts) == 2 else vault
+    parent = vault
+    for part in parts[:-1]:
+        parent = _existing_child(parent, part)
     folder = parent / name
     if not _inside(vault, folder):
         raise ValueError("folder resolves outside the vault: %s" % folder)

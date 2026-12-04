@@ -117,9 +117,9 @@ class ArchivedTrackerRunTests(unittest.TestCase):
         opened = []
         real = matcher.project_from_folder
 
-        def spy(folder, customer=""):
+        def spy(folder, customer="", group=""):
             opened.append(Path(folder).name)
-            return real(folder, customer)
+            return real(folder, customer, group)
 
         with mock.patch.object(matcher, "project_from_folder", side_effect=spy):
             second = self.run_tracker()
