@@ -70,8 +70,9 @@ def trigger_matches(trigger: dict, subject: str) -> bool:
     if pattern and re.search(pattern, subject, re.I):
         exclude = trigger.get("exclude_regex")
         return not (exclude and re.search(exclude, subject, re.I))
+    start = r"^\s*(?:(?:re|fw|fwd)\s*:\s*)*" if trigger.get("at_start") else ""
     for keyword in split_keywords(trigger.get("keywords")):
-        if re.search(keyword_pattern(keyword), subject, re.I):
+        if re.search(start + keyword_pattern(keyword), subject, re.I):
             return True
     # Short words like "KO" count only as a whole word, and only when the subject also names an SO, QTE or 020 number.
     for keyword in split_keywords(trigger.get("id_keywords")):

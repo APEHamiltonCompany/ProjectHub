@@ -1405,13 +1405,28 @@ def create_app(
             and not orders & (set(row.get("so") or ()) | set(row.get("qte") or ()))
         ]
 
+    def group_options(suggested: str, cache: dict) -> list[str]:
+        """The suggested Customer/Name placed in each group folder of that customer (Customer/Group/Name)."""
+        parts = matcher.split_folder(suggested)
+        if len(parts) != 2:
+            return []
+        if parts[0].lower() not in cache:
+            customer = projects_mod._existing_child(live["vault"], parts[0])
+            cache[parts[0].lower()] = (customer.name, [group.name for group in matcher.group_dirs(notes.lp(customer))])
+        name, groups = cache[parts[0].lower()]
+        return ["%s/%s/%s" % (name, group, parts[1]) for group in groups]
+
     def pending_new() -> list[dict]:
         state = state_mod.load(state_path)
-        rows = [
-            dict(entry, suggested_folder=projects_mod.suggested_folder(cfg, entry), merge_into=merge_choices(entry))
-            for entry in (state.get("pending") or {}).values()
-            if (entry.get("status") or "new") == "new"
-        ]
+        cache: dict = {}
+        rows = []
+        for entry in (state.get("pending") or {}).values():
+            if (entry.get("status") or "new") != "new":
+                continue
+            suggested = projects_mod.suggested_folder(cfg, entry)
+            rows.append(dict(
+                entry, suggested_folder=suggested, merge_into=merge_choices(entry), group_folders=group_options(suggested, cache)
+            ))
         rows.sort(key=lambda entry: str(entry.get("received") or ""), reverse=True)
         return rows
 
@@ -1444,20 +1459,21 @@ def create_app(
         return Path(text).name == text
 
     def project_rel(name: str) -> bool:
-        """A vault-relative project folder: "Name" or "Customer/Name"."""
+        """A vault-relative project folder: "Name", "Customer/Name" or "Customer/Group/Name"."""
         text = str(name or "")
         parts = text.replace("\\", "/").split("/")
-        return 1 <= len(parts) <= 2 and all(direct_child(part) for part in parts)
+        return 1 <= len(parts) <= 3 and all(direct_child(part) for part in parts)
 
     def move_folder(source: Path, target: Path, stop: Path | None = None) -> None:
         notes.lp(target.parent).mkdir(parents=True, exist_ok=True)
         shutil.move(str(notes.lp(source)), str(notes.lp(target)))
         parent = source.parent
-        if stop is not None and parent != stop and projects_mod._inside(stop, parent):
+        while stop is not None and parent != stop and projects_mod._inside(stop, parent):
             try:
                 notes.lp(parent).rmdir()
             except OSError:
-                pass
+                break
+            parent = parent.parent
 
     def archived_names() -> list[str]:
         base = live["vault"] / matcher.ARCHIVE_DIR

@@ -204,7 +204,7 @@
 
     {% if project.sheet or ape_sheet.ok %}
     <section class="panel">
-      <div class="panel-head"><h2>Tracker sheet</h2>{% if project.sheet %}<span class="small muted">{{ project.sheet.tab }} row {{ project.sheet.row }}</span>{% endif %}</div>
+      <div class="panel-head"><h2>Tracker sheet</h2>{% if project.sheet %}<span class="small muted">{{ project.sheet.tab }} row {{ project.sheet.row }}{% if project.sheet.tab == "New" %} &middot; not on Active Projects{% endif %}</span>{% endif %}</div>
       {% if project.sheet %}
       <dl class="sheet-dl">
         <dt>PM</dt><dd>{{ project.sheet.pm_name or project.sheet.pm or "-" }}</dd>

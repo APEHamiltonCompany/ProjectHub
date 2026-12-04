@@ -18,7 +18,8 @@
   {% if entry.team %}<div class="chips" style="margin-top:6px">{% for member in entry.team %}<span class="chip">{{ member }}</span>{% endfor %}</div>{% endif %}
   {% if entry.sharepoint %}<div class="small" style="margin-top:6px"><a href="{{ entry.sharepoint }}" target="_blank" rel="noopener">SharePoint project page</a></div>{% endif %}
   <div class="row">
-    <input type="text" class="folder-input" data-message-id="{{ entry.message_id }}" value="{{ entry.suggested_folder or '' }}" aria-label="Folder name">
+    <input type="text" class="folder-input" data-message-id="{{ entry.message_id }}" value="{{ entry.suggested_folder or '' }}" aria-label="Folder name"{% if entry.group_folders %} list="groups-{{ loop.index }}" title="Pick a group folder from the list to put the project inside it"{% endif %}>
+    {% if entry.group_folders %}<datalist id="groups-{{ loop.index }}"><option value="{{ entry.suggested_folder }}">{% for option in entry.group_folders %}<option value="{{ option }}">{% endfor %}</datalist>{% endif %}
     <button type="button" class="btn primary" data-action="create" data-message-id="{{ entry.message_id }}">Create project</button>
     <button type="button" class="btn" data-action="preview" data-message-id="{{ entry.message_id }}">Preview note</button>
   </div>

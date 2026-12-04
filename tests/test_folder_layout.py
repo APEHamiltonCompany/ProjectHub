@@ -44,7 +44,8 @@ class FolderNameTests(unittest.TestCase):
         self.assertEqual(matcher.split_folder("Acme/SO-1"), ["Acme", "SO-1"])
         self.assertEqual(matcher.split_folder("Acme\\SO-1"), ["Acme", "SO-1"])
         self.assertEqual(matcher.split_folder("Acme SO-1"), ["Acme SO-1"])
-        for bad in ("", "../x", "a/../b", "a/b/c", "/abs", "a/"):
+        self.assertEqual(matcher.split_folder("Genentech/Proteus/SO-1"), ["Genentech", "Proteus", "SO-1"])
+        for bad in ("", "../x", "a/../b", "a/b/c/d", "/abs", "a/"):
             self.assertEqual(matcher.split_folder(bad), [], bad)
 
 
@@ -62,6 +63,9 @@ class DiscoveryTests(unittest.TestCase):
             "ADM/Linked By Name",
             "_Archive/Old/SO-999999",
             "General/SO-123123",
+            "Genentech/SO-300002",
+            "Genentech/Proteus/SO-300001",
+            "Genentech/Proteus/Logs",
         ):
             (self.vault / rel).mkdir(parents=True)
         (self.vault / "ADM" / "Linked By Name" / "Linked By Name.md").write_text("x", encoding="utf-8")
@@ -87,8 +91,12 @@ class DiscoveryTests(unittest.TestCase):
                 "ADM/Linked By Name": ("ADM", "Linked By Name"),
                 "Medimmune/QTE-056793": ("Medimmune", "QTE-056793"),
                 "Medimmune/SO-295546": ("Medimmune", "SO-295546"),
+                "Genentech/SO-300002": ("Genentech", "SO-300002"),
+                "Genentech/Proteus/SO-300001": ("Genentech - Proteus", "SO-300001"),
             },
         )
+        self.assertEqual([p.name for p in matcher.group_dirs(self.vault / "Genentech")], ["Proteus"])
+        self.assertEqual(matcher.group_dirs(self.vault / "ADM"), [])
 
     def test_flat_layout_still_detects_customer_folders(self):
         found = self.names(matcher.LAYOUT_FLAT)
@@ -140,7 +148,9 @@ class CreateTests(unittest.TestCase):
     def test_explicit_folder_and_validation(self):
         info = projects_mod.create_from_pending(self.cfg, self.pending(), "Other Co/SO-295546")
         self.assertEqual(Path(info["folder"]), self.vault / "Other Co" / "SO-295546")
-        for bad in ("../x", "a/b/c", "a/.."):
+        group = projects_mod.create_from_pending(self.cfg, self.pending(), "other co/Proteus/SO-295546")
+        self.assertEqual(Path(group["folder"]), self.vault / "Other Co" / "Proteus" / "SO-295546")
+        for bad in ("../x", "a/b/c/d", "a/.."):
             with self.assertRaises(ValueError, msg=bad):
                 projects_mod.create_from_pending(self.cfg, self.pending(), bad)
         with self.assertRaises(ValueError):
@@ -218,7 +228,7 @@ class HubNestedTests(unittest.TestCase):
         self.assertTrue(self.folder.is_dir())
         self.assertFalse((self.vault / matcher.ARCHIVE_DIR / "Acme").exists())
         self.assertEqual(self.post("/api/projects/restore", {"name": "../x"}).status_code, 400)
-        self.assertEqual(self.post("/api/projects/restore", {"name": "a/b/c"}).status_code, 400)
+        self.assertEqual(self.post("/api/projects/restore", {"name": "a/b/c/d"}).status_code, 400)
 
     def test_delete_and_restore_deleted_returns_to_customer_folder(self):
         (self.vault / "Acme" / "SO-222222").mkdir()
@@ -239,6 +249,22 @@ class HubNestedTests(unittest.TestCase):
             parsed["customer"], parsed["so"], parsed["qte"], parsed["project_no"], CUSTOMER
         )
         self.assertIn('value="%s"' % expected, page)
+        self.assertNotIn("<datalist", page)
+        customer = expected.split("/")[0]
+        (self.vault / customer / "Proteus" / "SO-444444").mkdir(parents=True)
+        page = self.client.get("/", headers=HOST).get_data(as_text=True)
+        self.assertIn('<option value="%s/Proteus/%s">' % (customer, expected.split("/")[1]), page)
+
+    def test_group_folder_restore_paths(self):
+        group = self.vault / "Acme" / "Proteus" / "SO-555555"
+        target = self.vault / matcher.ARCHIVE_DIR / "Acme" / "Proteus" / "SO-555555"
+        target.mkdir(parents=True)
+        page = self.client.get("/projects", headers=HOST).get_data(as_text=True)
+        self.assertIn('data-name="Acme/Proteus/SO-555555"', page)
+        restored = self.post("/api/projects/restore", {"name": "Acme/Proteus/SO-555555"})
+        self.assertEqual(restored.status_code, 200, restored.get_json())
+        self.assertTrue(group.is_dir())
+        self.assertFalse((self.vault / matcher.ARCHIVE_DIR / "Acme").exists())
 
     def test_manual_create_nested(self):
         response = self.post(

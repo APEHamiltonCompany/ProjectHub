@@ -206,6 +206,30 @@ def prune_pending(pending: dict, projects: list[Project]) -> dict:
     }
 
 
+def rebuild_pending(pending: dict, source: str, build) -> dict:
+    """Drop the waiting (status new) entries of one source and build them again from today's data, so rows that no
+    longer qualify go away. Decided entries stay; an entry that comes back keeps its first received date."""
+    stale = {
+        message_id: entry
+        for message_id, entry in pending.items()
+        if entry.get("source") == source and (entry.get("status") or "new") == "new"
+    }
+    kept = {message_id: entry for message_id, entry in pending.items() if message_id not in stale}
+    for message_id, entry in build(kept).items():
+        if stale.get(message_id, {}).get("received"):
+            entry["received"] = stale[message_id]["received"]
+        kept[message_id] = entry
+    return kept
+
+
+def stale_assignment(message_id: str, entry: dict, rules: dict, overrides: dict) -> bool:
+    """A waiting email assignment whose subject no longer counts as one (the assignment rule changed)."""
+    if entry.get("source") or entry.get("test") or (entry.get("status") or "new") != "new" or overrides.get(message_id):
+        return False
+    trigger = rules_mod.classify(str(entry.get("subject") or ""), rules)
+    return not (trigger and trigger.get("id") == "assignment")
+
+
 def merge_candidates(parsed: dict, projects: list[Project]) -> list[Project]:
     """Active projects with the assignment's 020 number but none of its SO/QTE numbers: the assignment may be
     another order of the same job. Never merged automatically; the hub offers Merge next to Create."""
@@ -317,8 +341,12 @@ def collect_trigger_dates(
     triggers: dict[str, dict[str, date]] = {}
     unmatched: list[dict] = []
     matched: dict[str, list[tuple[Email, str, bool]]] = {}
-    pending = dict(state.get("pending") or {})
     overrides = state.get("email_overrides") or {}
+    pending = {
+        message_id: entry
+        for message_id, entry in (state.get("pending") or {}).items()
+        if not stale_assignment(message_id, entry, rules, overrides)
+    }
     stored = state.get("projects") or {}
     waiting: set[str] = set()
     for entry in pending.values():
@@ -729,7 +757,7 @@ def scan_projects(
             fixed[str(project.folder)] = key
             projects.append(project)
             continue
-        project = matcher.project_from_folder(folder, customer)
+        project = matcher.project_from_folder(folder, customer, matcher.folder_group(folder, customer))
         if key:
             project.archived = True
             fixed[str(project.folder)] = key
@@ -1717,14 +1745,16 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
         )
         out("tracker sheet: %d rows, %d matched" % (len(sheet.get("rows") or []), len(sheet_matches)))
         if not args.dry_run:
-            pending.update(
-                ape_sheet.sheet_pending(
+            pending = rebuild_pending(
+                ape_sheet.migrate_row_ids(pending),
+                "sheet",
+                lambda kept: ape_sheet.sheet_pending(
                     sheet.get("rows") or [],
                     sheet.get("my_initials") or "",
                     projects,
-                    pending,
+                    kept,
                     datetime.now().astimezone().isoformat(timespec="seconds"),
-                )
+                ),
             )
     else:
         out("tracker sheet: %s" % (sheet.get("error") or "unavailable"))
@@ -1758,14 +1788,17 @@ def run(args: argparse.Namespace, cfg: dict, config_path: Path) -> int:
             line += " (stale: %s)" % (schedule_data.get("error") or "cached copy")
         out(line)
         if not args.dry_run:
-            pending.update(
-                ms_project.schedule_pending(
+            pending = rebuild_pending(
+                pending,
+                "schedule",
+                lambda kept: ms_project.schedule_pending(
                     schedule_data,
                     cfg,
                     projects,
-                    pending,
+                    kept,
                     datetime.now().astimezone().isoformat(timespec="seconds"),
-                )
+                    sheet_rows=(sheet.get("rows") or []) if sheet and sheet.get("ok") else None,
+                ),
             )
     else:
         out("schedule: %s" % (schedule_data.get("error") or "unavailable"))

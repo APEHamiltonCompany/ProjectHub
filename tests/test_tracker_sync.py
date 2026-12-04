@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
 
 from tracker import matcher
 from tracker import projects as projects_mod
+from tracker.models import Project
 from tracker.hub.app import create_app
 from tracker.sources import ape_sheet, outlook_com
 from tests.test_hub import HOST, ORIGIN
@@ -133,19 +134,77 @@ class SyncProposalTests(unittest.TestCase):
         self.assertEqual(out["P"]["proposed"], "System Test")
 
 
+NOW = "2026-11-17T08:00:00-08:00"
+
+
+def job(tab: str, so: str, project_id: str, customer: str = "Acme", ae: str = "CU") -> dict:
+    return dict(row(tab, so, ae=ae), project_id=project_id, customer=customer)
+
+
 class SheetPendingTests(unittest.TestCase):
-    def test_only_active_and_recent_new_rows(self):
+    def test_only_active_rows(self):
         rows = [
             row("New", "SO-1", assigned="2023-01-05", ae="CU"),
             row("New", "SO-2", assigned="2026-11-10", ae="CU"),
             row("Completed", "SO-3", ae="CU"),
             row("Active", "SO-4", "On-Going", ae="CU"),
             row("Active", "SO-5", "02 - Design", ae="CU"),
-            row("New", "SO-6", assigned="2026-11-10", ae="CU"),
+            row("Active", "SO-6", "02 - Design", ae="CU"),
             row("Completed", "SO-6"),
         ]
-        out = ape_sheet.sheet_pending(rows, "CU", [], {}, "2026-11-17T08:00:00-08:00")
-        self.assertEqual(sorted(out), ["sheet-SO-2", "sheet-SO-5"])
+        out = ape_sheet.sheet_pending(rows, "CU", [], {}, NOW)
+        self.assertEqual(sorted(out), ["sheet-SO-5"])
+
+    def test_row_without_numbers_keeps_its_id(self):
+        first = dict(row("Active", "", ae="CU"), row=187, description="Back to Back VANT 2.0s")
+        moved = dict(first, row=172)
+        self.assertEqual(list(ape_sheet.sheet_pending([first], "CU", [], {}, NOW)),
+                         list(ape_sheet.sheet_pending([moved], "CU", [], {}, NOW)))
+        new_id = ape_sheet._text_id("Acme", "Back to Back VANT 2.0s")
+        saved = {
+            "sheet-rowActive172": {"status": "dismissed", "parsed": {"customer": "Acme", "description": "Back to Back VANT 2.0s"}},
+            "sheet-rowNew3127": {"status": "new", "parsed": {"customer": "Acme", "description": "Back to Back VANT 2.0s"}},
+        }
+        migrated = ape_sheet.migrate_row_ids(saved)
+        self.assertEqual(list(migrated), [new_id])
+        self.assertEqual(migrated[new_id]["status"], "dismissed")
+        self.assertEqual(ape_sheet.sheet_pending([moved], "CU", [], migrated, NOW), {})
+
+    def test_same_project_id_waits_once(self):
+        rows = [job("Active", "SO-100001", "PRJ-008775"), job("Active", "SO-100002", "PRJ-008775")]
+        self.assertEqual(list(ape_sheet.sheet_pending(rows, "CU", [], {}, NOW)), ["sheet-SO-100001"])
+        waiting = {"mail": {"status": "new", "parsed": {"qte": ["QTE-100003"]}}}
+        rows.append(job("New", "QTE-100003", "PRJ-008775"))
+        self.assertEqual(ape_sheet.sheet_pending(rows, "CU", [], waiting, NOW), {})
+
+    def test_same_project_id_as_a_folder_is_a_suggestion(self):
+        rows = [job("Active", "SO-100001", "PRJ-008775"), job("Active", "SO-100002", "PRJ-008775")]
+        folder = Project(folder="x", name="SO-100001", so=["SO-100001"])
+        self.assertEqual(ape_sheet.sheet_pending(rows, "CU", [folder], {}, NOW), {})
+        found = ape_sheet.so_suggestions(rows, [project("P", ["SO-100001"])], date(2026, 11, 17))
+        self.assertEqual([(item["so"], item["checked"]) for item in found], [("SO-100002", False)])
+        folder.so_dismissed = ["SO-100002"]
+        self.assertEqual(list(ape_sheet.sheet_pending(rows, "CU", [folder], {}, NOW)), ["sheet-SO-100002"])
+
+    def test_shared_catch_all_project_id_is_ignored(self):
+        rows = [job("Active", "SO-%06d" % n, "PRJ-005935-0004", customer=name) for n, name in
+                ((200001, "Pfizer"), (200002, "Eli Lilly"), (200003, "BioMarin"))]
+        self.assertEqual(len(ape_sheet.sheet_pending(rows, "CU", [], {}, NOW)), 3)
+        self.assertEqual(ape_sheet.project_ids(rows), {})
+
+    def test_schedule_skips_completed_and_same_job(self):
+        from tracker.sources import ms_project
+
+        data = {"projects": [
+            {"kind": "assigned", "uid": "1", "people": [{"name": "Cris Uribe"}], "so": ["SO-276526"], "customer": "Abbvie"},
+            {"kind": "assigned", "uid": "2", "people": [{"name": "Cris Uribe"}], "so": ["SO-291957"], "customer": "Cellanome"},
+        ]}
+        cfg = {"me": {"name": "Cris Uribe"}}
+        sheet_rows = [job("Completed", "SO-276526", ""), job("Active", "SO-291957", "PRJ-008987"),
+                      job("New", "QTE-056199", "PRJ-008987")]
+        self.assertEqual(sorted(ms_project.schedule_pending(data, cfg, [], {}, NOW)), ["schedule:1", "schedule:2"])
+        waiting = {"mail": {"status": "new", "parsed": {"qte": ["QTE-056199"]}}}
+        self.assertEqual(ms_project.schedule_pending(data, cfg, [], waiting, NOW, sheet_rows=sheet_rows), {})
 
 
 class SharePointSourceTests(unittest.TestCase):
