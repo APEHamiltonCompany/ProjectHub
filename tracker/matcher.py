@@ -10,7 +10,7 @@ from .models import Email, Project
 SO_RE = re.compile(r"(?<![A-Za-z0-9])SO[-\s]?(\d{6})(?![A-Za-z0-9])", re.I)
 QTE_RE = re.compile(r"(?<![A-Za-z0-9])QTE[-\s]?(\d{6})(?![A-Za-z0-9])", re.I)
 PROJECT_RE = re.compile(r"(?<![A-Za-z0-9])(02\d{5})(?:-\d{3})?(?![A-Za-z0-9])")
-LEVEL_RE = re.compile(r"^L\d$", re.I)
+LEVEL_RE = re.compile(r"^L\dR?$", re.I)
 ASSIGNMENT_PREFIX_RE = re.compile(r"^\s*(?:(?:re|fw|fwd)\s*:\s*)*", re.I)
 ILLEGAL_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 ARCHIVE_DIR = "_Archive"

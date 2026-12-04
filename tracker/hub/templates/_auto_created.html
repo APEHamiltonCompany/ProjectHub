@@ -5,7 +5,7 @@
 </section>
 {% endif %}
 {% if auto_created %}
-<section class="pending" id="auto-created">
+<section class="pending" id="auto-created" data-fold="auto-created" data-fold-open>
   <div class="pending-head">
     <span class="badge">Created automatically</span>
     <h3>{{ auto_created|length }} new project{{ "" if auto_created|length == 1 else "s" }}</h3>

@@ -115,6 +115,17 @@ class ProjectFilesCoreTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_default_choice_by_level(self):
+        groups = {group["id"]: group for group in pf.groups_for_ui(self.cfg)}
+        matrix, document = groups["test_matrix"], groups["project_document"]
+        self.assertEqual(pf.default_choice(matrix, "L1"), "test_matrix_l1")
+        self.assertEqual(pf.default_choice(matrix, "L4"), "test_matrix_l2l3")
+        self.assertEqual(pf.default_choice(matrix, "L2R"), "none")
+        self.assertEqual(pf.default_choice(matrix, ""), "")
+        self.assertEqual(pf.default_choice(document, "L3"), "compliance")
+        self.assertEqual(pf.default_choice(document, ""), "compliance")
+        self.assertEqual(pf.default_choice(document, "L1R"), "repeat_forms")
+
     def item(self, item_id):
         return pf.item_by_id(self.cfg, item_id)
 
@@ -236,6 +247,43 @@ class CreateWithProjectFilesTests(unittest.TestCase):
         data = self.frontmatter(info)
         self.assertEqual(data["test_matrix"], "L2L3")
         self.assertEqual(data["project_document"], "Compliance")
+
+    def test_create_with_repeat_part_forms(self):
+        custom = self.root / "forms" / "Custom Parts"
+        custom.mkdir(parents=True)
+        (custom / "APE Part 0207840 Compliance_V1.0.2.docx").write_bytes(b"saved")
+        self.cfg["compliance_forms"] = {"root": str(self.root / "forms")}
+        info = projects_mod.create_from_pending(
+            self.cfg, self.entry(), choices={"test_matrix": "none", "project_document": "repeat_forms"}
+        )
+        self.assertEqual(
+            self.files(info),
+            ["APE Part 0207840 Compliance_V1.0.2.docx", "PartsRequestSO-296266.xlsx", "TimeEstimates SO-296266.xlsx"],
+        )
+        self.assertEqual(info["files_skipped"], [])
+        self.assertEqual(self.frontmatter(info)["project_document"], "Compliance")
+        (custom / "APE Part 0207840 Compliance_V1.0.2.docx").unlink()
+        info = projects_mod.create_from_pending(
+            self.cfg, self.entry(), "Exact\\SO-296266 again", choices={"test_matrix": "none", "project_document": "repeat_forms"}
+        )
+        self.assertIn("APE Custom 0207840 Compliance_V1.0.0.docx", self.files(info))
+        self.assertEqual(info["files_skipped"], ["repeat part forms: none saved for 0207840 - Compliance template copied"])
+
+    def test_create_with_repeat_forms_picked_in_the_hub(self):
+        custom = self.root / "forms" / "Custom Parts"
+        custom.mkdir(parents=True)
+        (custom / "APE Part 0207840 Compliance_V1.0.2.docx").write_bytes(b"new")
+        (custom / "APE Part 0207840 Compliance_V1.0.1.docx").write_bytes(b"old")
+        self.cfg["compliance_forms"] = {"root": str(self.root / "forms")}
+        choices = {"test_matrix": "none", "project_document": "repeat_forms"}
+        info = projects_mod.create_from_pending(
+            self.cfg, self.entry(), choices=choices, repeat_files=["APE Part 0207840 Compliance_V1.0.1.docx"]
+        )
+        self.assertIn("APE Part 0207840 Compliance_V1.0.1.docx", self.files(info))
+        self.assertNotIn("APE Part 0207840 Compliance_V1.0.2.docx", self.files(info))
+        info = projects_mod.create_from_pending(self.cfg, self.entry(), "Exact\\SO-296266 none", choices=choices, repeat_files=[])
+        self.assertIn("APE Custom 0207840 Compliance_V1.0.0.docx", self.files(info))
+        self.assertEqual(info["files_skipped"], ["repeat part forms: none selected - Compliance template copied"])
 
     def test_create_with_no_test_matrix(self):
         info = projects_mod.create_from_pending(

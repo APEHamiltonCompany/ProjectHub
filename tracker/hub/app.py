@@ -390,6 +390,7 @@ def create_app(
     app.config["LAUNCHER"] = launcher
     app.jinja_env.globals["categories"] = tasks_mod.CATEGORIES
     app.jinja_env.globals["weekdays"] = tasks_mod.WEEKDAYS
+    app.jinja_env.globals["default_file_choice"] = project_files.default_choice
 
     def load_snapshot() -> dict:
         data = {"generated": "", "today": date.today().isoformat(), "projects": [], "pending": [], "unmatched": []}
@@ -425,6 +426,39 @@ def create_app(
             if project.get("key") == key:
                 return project
         return None
+
+    def is_repeat(project: dict) -> bool:
+        return rules_mod.parse_level(str(project.get("level") or ""))[1]
+
+    def repeat_project_folder(key: str) -> tuple[dict, str]:
+        project = project_by_key(key)
+        if project is None:
+            raise LookupError("unknown project")
+        if not is_repeat(project):
+            raise ValueError("Saved forms are for repeat projects only - set the level to L#R")
+        return project, str(project.get("folder") or "")
+
+    def project_repeat_parts(project: dict, frontmatter: dict) -> list[str]:
+        subjects = [str(email.get("subject") or "") for email in project.get("emails") or [] if isinstance(email, dict)]
+        sheet = project.get("sheet") if isinstance(project.get("sheet"), dict) else {}
+        added = frontmatter.get("repeat_parts")
+        added = added if isinstance(added, list) else ([added] if added else [])
+        return compliance_mod.repeat_parts(subjects, [sheet.get("sk") or ""] + added)
+
+    def remember_repeat_part(project: dict, part: str) -> None:
+        path = project.get("note_path") or ""
+        if not path or not notes.lp(path).is_file() or part in project_repeat_parts(project, project_frontmatter(project)):
+            return
+
+        def mutate(data: dict) -> None:
+            existing = data.get("repeat_parts")
+            existing = existing if isinstance(existing, list) else ([existing] if existing else [])
+            data["repeat_parts"] = existing + [part]
+
+        with mutex:
+            with locking.file_lock(lock_file):
+                notes.set_frontmatter(path, mutate)
+        note_cache.forget(path)
 
     def task_note_root() -> Path:
         vault = live.get("vault")
@@ -2181,6 +2215,14 @@ def create_app(
             part for part in (frontmatter.get("custom_parts") or [])
             if isinstance(part, dict) and part.get("part_number")
         ]
+        repeat = is_repeat(project)
+        repeat_parts = []
+        if repeat:
+            names = project_files.folder_names(project.get("folder") or "")
+            repeat_parts = [
+                {"part_number": part, "forms": compliance_mod.forms_in_folder(part, names)}
+                for part in project_repeat_parts(project, frontmatter)
+            ]
         return render_template(
             "project.html",
             project=project,
@@ -2194,6 +2236,8 @@ def create_app(
                 cfg, project.get("folder") or "", project_file_tokens(project), frontmatter, project_numbers(project)
             ),
             custom_parts=custom_parts,
+            repeat_project=repeat,
+            repeat_parts=repeat_parts,
             emails=emails,
             ship=ship,
             ship_days=(ship - today).days if ship else None,
@@ -2586,6 +2630,17 @@ def create_app(
             response.headers["Access-Control-Allow-Origin"] = origin
         return response
 
+    @app.get("/api/pending/part_forms")
+    def api_pending_part_forms():
+        entry = (state_mod.load(state_path).get("pending") or {}).get(request.args.get("message_id") or "")
+        if entry is None:
+            return jsonify({"error": "unknown pending entry"}), 404
+        try:
+            parts = projects_mod.repeat_form_options(cfg, entry)
+        except OSError as exc:
+            return jsonify({"error": str(exc)}), 503
+        return jsonify({"parts": parts})
+
     @app.get("/api/pending/preview")
     def api_pending_preview():
         message_id = request.args.get("message_id") or ""
@@ -2631,8 +2686,10 @@ def create_app(
                         )
                 else:
                     try:
+                        repeat_files = payload.get("repeat_files")
                         info = projects_mod.create_from_pending(
-                            cfg, entry, folder_name or None, choices=file_choices(payload)
+                            cfg, entry, folder_name or None, choices=file_choices(payload),
+                            repeat_files=[str(name) for name in repeat_files] if isinstance(repeat_files, list) else None,
                         )
                     except ValueError as exc:
                         return jsonify({"error": str(exc)}), 400
@@ -2680,8 +2737,8 @@ def create_app(
         if project_no and not re.fullmatch(r"\d{7}", project_no):
             return jsonify({"error": "Project # must be 7 digits"}), 400
         level = str(payload.get("level") or "").strip().upper()
-        if level not in ("", "L1", "L2", "L3"):
-            return jsonify({"error": "Level must be L1, L2 or L3"}), 400
+        if level not in ("", "L1", "L2", "L3", "L1R", "L2R", "L3R"):
+            return jsonify({"error": "Level must be L1, L2, L3 or a repeat (L1R, L2R, L3R)"}), 400
         description = str(payload.get("description") or "").strip()
         folder_name = str(payload.get("folder_name") or "").strip()
         me = cfg.get("me") or {}
@@ -4914,6 +4971,51 @@ def create_app(
         except OSError as exc:
             return jsonify({"error": str(exc)}), 500
         return jsonify({"launched": str(path)})
+
+    @app.get("/api/projects/part_forms")
+    def api_part_forms():
+        part = str(request.args.get("part") or "").strip()
+        try:
+            _project, folder = repeat_project_folder(str(request.args.get("key") or ""))
+            if not compliance_mod.split_part(part)[0]:
+                raise ValueError("not a 020 part number: %s" % part)
+            forms = compliance_mod.find_part_forms(cfg, part)
+        except LookupError as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except OSError as exc:
+            return jsonify({"error": str(exc)}), 503
+        have = {name.lower() for name in project_files.folder_names(folder)}
+        for form in forms:
+            form["in_project"] = form["name"].lower() in have
+        return jsonify({"part": part, "forms": forms})
+
+    @app.post("/api/projects/part_forms/copy")
+    def api_part_forms_copy():
+        payload = request.get_json(silent=True) or {}
+        names = payload.get("files") if isinstance(payload.get("files"), list) else []
+        try:
+            project, folder = repeat_project_folder(str(payload.get("key") or ""))
+            if not names:
+                raise ValueError("Select at least one form")
+            copied = [compliance_mod.copy_part_form(cfg, str(name), folder) for name in names]
+            base, dash = compliance_mod.split_part(str(payload.get("part") or ""))
+            if base:
+                remember_repeat_part(project, base + ("-" + dash if dash else ""))
+        except (LookupError, FileNotFoundError) as exc:
+            return jsonify({"error": str(exc)}), 404
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except OSError as exc:
+            return jsonify({"error": str(exc)}), 500
+        opener = app.config.get("LAUNCHER") or launcher
+        for path, _made in copied:
+            opener(str(path))
+        return jsonify({
+            "created": [str(path) for path, made in copied if made],
+            "existing": [str(path) for path, made in copied if not made],
+        })
 
     @app.post("/api/projects/files/choose")
     def api_project_file_choose():

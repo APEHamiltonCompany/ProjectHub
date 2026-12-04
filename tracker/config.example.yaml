@@ -91,13 +91,15 @@ project_files:
   files:
     - {id: time_estimate, label: TimeEstimates, source: 'Time Estimate/TimeEstimates*.xlsx', name: 'TimeEstimates {ident}'}
     - {id: parts_request, label: Parts request, source: 'Parts Request/PartsRequestSO-*.xlsx', name: 'PartsRequest{ident}'}
-    - {id: test_matrix_l1, group: test_matrix, label: L1Carrier, source: 'Design Review Test Matrix/DesignReview_TestMatrix_L1Carrier*.pptx', name: 'DesignReview_TestMatrix_L1Carrier {ident}'}
-    - {id: test_matrix_l2l3, group: test_matrix, label: L2L3, source: 'Design Review Test Matrix/DesignReview_TestMatrix_L2L3*.pptx', name: 'DesignReview_TestMatrix_L2L3 {ident}'}
+    - {id: test_matrix_l1, group: test_matrix, label: L1Carrier, source: 'Design Review Test Matrix/DesignReview_TestMatrix_L1Carrier*.pptx', name: 'DesignReview_TestMatrix_L1Carrier {ident}', levels: [L1]}
+    - {id: test_matrix_l2l3, group: test_matrix, label: L2L3, source: 'Design Review Test Matrix/DesignReview_TestMatrix_L2L3*.pptx', name: 'DesignReview_TestMatrix_L2L3 {ident}', levels: [L2, L3, L4]}
     - {id: compliance, group: project_document, label: Compliance, source: 'Generic Test Checklists/APE Custom 020XXXX Compliance_V*.docx', name: 'APE Custom {project_no} Compliance_V1.0.0', per_part: true, part_name: 'APE Custom {part_number} Compliance_V1.0.0', fill: {part_number: 'Part Number:', description: 'Description:'}}
     - {id: apps_plan, group: project_document, label: Applications plan, source: 'Apps Plan/Applications Development Plan Template v*.docx', name: 'Applications Development Plan {ident}'}
+  # levels: preselects the option for those project levels; default: the option for other levels;
+  # repeat: the pick for L#R projects (none, or repeat_forms = saved Custom Parts forms).
   groups:
-    test_matrix: {label: Test matrix, none_allowed: true}
-    project_document: {label: Project document, none_allowed: false}
+    test_matrix: {label: Test matrix, none_allowed: true, repeat: none}
+    project_document: {label: Project document, none_allowed: false, default: compliance, repeat: repeat_forms}
 
 # --- Compliance pages copied to the forms library when a project is archived --------
 # Pages with a 020 number go to Custom Parts, other part numbers to Standard Parts. The newest

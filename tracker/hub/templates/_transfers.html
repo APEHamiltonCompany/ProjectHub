@@ -2,7 +2,7 @@
 {% set incoming = team.transfers.incoming|rejectattr("replied")|list %}
 {% set outgoing = team.transfers.outgoing|rejectattr("replied")|list %}
 {% if incoming or outgoing %}
-<section class="pending" id="transfers">
+<section class="pending" id="transfers" data-fold="transfers" data-fold-open>
   <div class="pending-head"><span class="badge">Project transfers</span><h3>{{ incoming|length + outgoing|length }} waiting</h3></div>
   <div class="table-wrap">
     <table class="projects-table">
@@ -54,7 +54,7 @@
 {% endif %}
 {% endif %}
 {% if owner_flags %}
-<section class="pending" id="owner-flags">
+<section class="pending" id="owner-flags" data-fold="owner-flags" data-fold-open>
   <div class="pending-head"><span class="badge">Owner mismatch</span><h3>{{ owner_flags|length }} project{{ "" if owner_flags|length == 1 else "s" }}</h3> <button type="button" class="btn small" data-action="owner-flag-dismiss" data-key="">Dismiss all</button></div>
   <p class="small muted">The schedule or the APE sheet names someone else. Nothing moves by itself: ask the manager to reassign, or fix the schedule or sheet.</p>
   <ul class="small">

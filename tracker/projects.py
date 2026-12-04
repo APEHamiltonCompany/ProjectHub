@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime
 from pathlib import Path
 
-from . import matcher, notes, project_files
+from . import compliance, matcher, notes, project_files
 from . import rules as rules_mod
 from .models import Email, Project
 
@@ -140,10 +140,15 @@ def create_from_pending(
     folder_name: str | None = None,
     dry_run: bool = False,
     choices: dict | None = None,
+    repeat_files: list[str] | None = None,
 ) -> dict:
     """choices: {group: item id | "none"} picked in the hub; None (automatic creation) copies only the
-    always-copied files and adds a task to pick the rest on the project page."""
+    always-copied files and adds a task to pick the rest on the project page. repeat_files: saved forms
+    ticked in the hub's picker for "Repeat part forms" (None picks the newest per subject 020)."""
     picked: dict[str, str] | None = None
+    repeat_group = next((g for g, v in (choices or {}).items() if str(v).lower() == REPEAT_FORMS), "")
+    if repeat_group:
+        choices = dict(choices, **{repeat_group: REPEAT_FALLBACK})
     if choices is not None:
         picked, errors = project_files.validate_choices(cfg, choices)
         if errors:
@@ -191,11 +196,26 @@ def create_from_pending(
     )
     files_created.append(str(note_path))
 
+    if not repeat_group:
+        forms, notice = [], ""
+    elif repeat_files is None:
+        forms, notice = repeat_forms(cfg, pending)
+    else:
+        forms = [str(name) for name in repeat_files if str(name).strip()]
+        notice = "" if forms else "repeat part forms: none selected - Compliance template copied"
+    items = project_files.selected_items(cfg, picked)
+    if forms:
+        items = [item for item in items if item.get("group") != repeat_group]
     tokens = project_files.tokens_for(project.customer, project.so, project.qte, project.project_no)
-    copied, skipped = project_files.copy_files(
-        cfg, folder, tokens, project_files.selected_items(cfg, picked)
-    )
+    copied, skipped = project_files.copy_files(cfg, folder, tokens, items)
     files_created.extend(copied)
+    for name in forms:
+        try:
+            files_created.append(str(compliance.copy_part_form(cfg, name, folder)[0]))
+        except (OSError, ValueError) as exc:
+            skipped.append("%s (%s)" % (name, exc))
+    if notice:
+        skipped.append(notice)
 
     rules_path = Path(cfg.get("rules_path") or (HERE / "rules.yaml"))
     rules = rules_mod.load_rules(rules_path, cfg)
@@ -220,6 +240,44 @@ def create_from_pending(
         "files_created": files_created,
         "files_skipped": skipped,
     }
+
+
+REPEAT_FORMS = "repeat_forms"
+REPEAT_FALLBACK = "compliance"
+
+
+def repeat_forms(cfg: dict, pending: dict) -> tuple[list[str], str]:
+    """Newest saved Custom Parts form for each 020 in the assignment subject, and a notice when the Compliance
+    template is copied instead."""
+    try:
+        options = repeat_form_options(cfg, pending)
+    except OSError as exc:
+        return [], "repeat part forms: %s - Compliance template copied" % exc
+    if not options:
+        return [], "repeat part forms: no 020 in the subject - Compliance template copied"
+    chosen: list[str] = []
+    missing: list[str] = []
+    for option in options:
+        picks = [form["file"] for form in option["forms"] if form["pick"]]
+        if picks:
+            if picks[0] not in chosen:
+                chosen.append(picks[0])
+        else:
+            missing.append(option["part"])
+    if not chosen:
+        return [], "repeat part forms: none saved for %s - Compliance template copied" % ", ".join(missing)
+    return chosen, ("repeat part forms: none saved for %s" % ", ".join(missing)) if missing else ""
+
+
+def repeat_form_options(cfg: dict, pending: dict) -> list[dict]:
+    """[{part, forms}] for each 020 in the assignment subject; pick marks the newest form for the part."""
+    options = []
+    for part in compliance.subject_parts(pending.get("subject") or ""):
+        forms = compliance.find_part_forms(cfg, part)
+        current = [form for form in forms if not form["older"]]
+        best = ([form for form in current if form["rank"] in (0, 1)] or current)[:1]
+        options.append({"part": part, "forms": [dict(form, pick=form in best) for form in forms]})
+    return options
 
 
 def _record_file_choices(cfg: dict, note_path: str | Path, picked: dict[str, str] | None) -> None:
