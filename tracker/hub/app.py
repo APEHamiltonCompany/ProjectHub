@@ -2120,6 +2120,7 @@ def create_app(
             "dashboard.html",
             auto_created=list(reversed(auto_created)),
             auto_create=snap.get("auto_create") or {},
+            outlook_paused=outlook_com.backoff_state(cfg),
             team=team,
             owner_flags=visible_owner_flags(snap, state),
             pending=pending_rows,
@@ -4612,6 +4613,11 @@ def create_app(
             return count
 
         return jsonify({"ok": True, "dismissed": mutate_state(apply)})
+
+    @app.post("/api/outlook/retry")
+    def api_outlook_retry():
+        outlook_com.clear_backoff(cfg)
+        return jsonify({"started": start_run()})
 
     @app.post("/api/auto-created/dismiss")
     def api_auto_created_dismiss():

@@ -36,4 +36,7 @@ def collect_all(config: dict, since_days: Optional[int] = None) -> list[Email]:
             emails.extend(reader(config, since_days=since_days))
         except Exception as exc:
             print("WARNING: Outlook %s failed (%s); is classic Outlook set up?" % (reader.__name__, exc))
+            outlook_com.note_failure(config, exc)
+            if outlook_com.backoff_state(config):
+                emails.extend(reader(config, since_days=since_days))
     return dedupe(emails)

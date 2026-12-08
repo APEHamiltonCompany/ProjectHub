@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import json
+from datetime import date, datetime, timedelta
 from typing import Iterable, Optional
 
 from ..models import Email
@@ -215,12 +216,121 @@ def mailbox_folders(namespace, skip: Iterable[str] = ()) -> list[tuple[str, obje
     return found
 
 
+DEFAULT_READ_HOURS = "05:00-17:00"
+
+
+def _clock(text: str):
+    return datetime.strptime(text.strip(), "%H:%M").time()
+
+
+def read_window_open(config: dict, now: Optional[datetime] = None) -> bool:
+    """Outlook is only read on non-holiday weekdays within outlook_com.read_hours; blank read_hours reads any time."""
+    settings = config.get("outlook_com") or {}
+    hours = str(settings.get("read_hours", DEFAULT_READ_HOURS) or "").strip()
+    if not hours:
+        return True
+    now = now or datetime.now()
+    if now.weekday() >= 5:
+        return False
+    for value in config.get("holidays") or []:
+        try:
+            day = value if isinstance(value, date) else date.fromisoformat(str(value))
+        except ValueError:
+            continue
+        if day == now.date():
+            return False
+    start, _sep, end = hours.partition("-")
+    try:
+        return _clock(start) <= now.time() < _clock(end)
+    except ValueError:
+        return True
+
+
+DEFAULT_BACKOFF_MINUTES = 60
+
+
+def _backoff_path(config: dict):
+    return _cache_path(config).with_name("outlook_backoff.json")
+
+
+def backoff_state(config: dict, now: Optional[datetime] = None) -> dict:
+    """{until, error} while Outlook reads are paused after a failure, else {}."""
+    data = _read_cache_file(_backoff_path(config))
+    try:
+        until = datetime.fromisoformat(str(data.get("until") or ""))
+    except ValueError:
+        return {}
+    return data if until > (now or datetime.now()) else {}
+
+
+def note_failure(config: dict, exc: Exception, now: Optional[datetime] = None) -> None:
+    settings = config.get("outlook_com") or {}
+    try:
+        minutes = float(settings.get("backoff_minutes", DEFAULT_BACKOFF_MINUTES))
+    except (TypeError, ValueError):
+        minutes = DEFAULT_BACKOFF_MINUTES
+    if minutes <= 0:
+        return
+    now = now or datetime.now()
+    path = _backoff_path(config)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "at": now.isoformat(timespec="seconds"),
+                    "until": (now + timedelta(minutes=minutes)).isoformat(timespec="seconds"),
+                    "error": str(exc)[:300],
+                }
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def clear_backoff(config: dict) -> None:
+    try:
+        _backoff_path(config).unlink()
+    except OSError:
+        pass
+
+
+def cache_reason(config: dict) -> str:
+    """Why this refresh uses the cached mail/calendar instead of Outlook, or "" to read Outlook."""
+    if not read_window_open(config):
+        return "outside read hours"
+    paused = backoff_state(config)
+    if paused:
+        return "paused after an Outlook error until %s" % str(paused.get("until"))[11:16]
+    return ""
+
+
+def _recent_rows(cached: dict, cutoff: datetime) -> dict[str, dict]:
+    cutoff_aware = cutoff.astimezone()
+    rows: dict[str, dict] = {}
+    for entry_id, row in cached.items():
+        try:
+            when = datetime.fromisoformat(row["date"])
+        except (KeyError, ValueError):
+            continue
+        if (when if when.tzinfo else when.astimezone()) >= cutoff_aware:
+            rows[entry_id] = row
+    return rows
+
+
 def collect(config: dict, since_days: Optional[int] = None) -> list[Email]:
     settings = config.get("outlook_com") or {}
     if not settings.get("enabled"):
         return []
     days = int(since_days or settings.get("days_back") or 120)
     cutoff = datetime.now() - timedelta(days=days)
+    reason = cache_reason(config)
+    if reason:
+        print("outlook: %s, using cached mail" % reason)
+        rows = _recent_rows(_load_cache(_cache_path(config)), cutoff)
+        return [_row_to_email(row, row.get("folder") or "") for row in rows.values()]
     namespace = _namespace()
     me = _me(namespace)
     emails: list[Email] = []
@@ -243,14 +353,7 @@ def collect(config: dict, since_days: Optional[int] = None) -> list[Email]:
     seen: dict[str, dict] = {}
     if since is not None:
         print("outlook: reading mail since %s (incremental)" % since.strftime("%Y-%m-%d %H:%M"))
-        cutoff_aware = cutoff.astimezone()
-        for entry_id, row in cached.items():
-            try:
-                when = datetime.fromisoformat(row["date"])
-            except (KeyError, ValueError):
-                continue
-            if (when if when.tzinfo else when.astimezone()) >= cutoff_aware:
-                seen[entry_id] = row
+        seen.update(_recent_rows(cached, cutoff))
     read_from = since or cutoff
     for folder_name, folder, sent in targets:
         field = "[SentOn]" if sent else "[ReceivedTime]"
@@ -289,6 +392,7 @@ def collect(config: dict, since_days: Optional[int] = None) -> list[Email]:
             "last_full": meta.get("last_full", "") if since is not None else started.isoformat(timespec="seconds"),
         }
         _save_cache(cache_path, seen, new_meta)
+    clear_backoff(config)
     return emails
 
 
@@ -511,11 +615,31 @@ def collect_calendar(config: dict, since_days: Optional[int] = None) -> list[Ema
     ahead = int(settings.get("calendar_days_ahead") or 60)
     start = datetime.now() - timedelta(days=days)
     end = datetime.now() + timedelta(days=ahead)
+    calendar_path = _cache_path(config).with_name("outlook_calendar.json")
+    cache = _read_cache_file(calendar_path)
+    cached = cache.get("items") if isinstance(cache.get("items"), dict) else {}
+    reason = cache_reason(config)
+    if reason:
+        print("outlook: %s, using cached calendar" % reason)
+        return [_row_to_event(row) for row in cached.values()]
+    now = datetime.now()
+    scope_key = "calendar|%d|%d" % (days, ahead)
+    meta = cache.get("meta") if isinstance(cache.get("meta"), dict) else {}
+    since = incremental_since(meta, scope_key, now, settings)
+    window = "[Start] >= '%s' AND [Start] <= '%s'" % (_restrict_date(start), _restrict_date(end))
     items = _namespace().GetDefaultFolder(FOLDER_CALENDAR).Items
     items.IncludeRecurrences = True
     items.Sort("[Start]")
-    items = items.Restrict("[Start] >= '%s' AND [Start] <= '%s'" % (_restrict_date(start), _restrict_date(end)))
+    if since is not None:
+        try:
+            items = items.Restrict(window + " AND [LastModificationTime] >= '%s'" % _restrict_date(since))
+        except Exception:
+            since = None
+    if since is None:
+        items = items.Restrict(window)
+    bodies = {(row.get("uid"), row.get("modified")): row.get("body_text", "") for row in cached.values()}
     events: list[Email] = []
+    uids: dict[str, str] = {}
     for item in items:
         try:
             if getattr(item, "Class", None) != APPOINTMENT_ITEM:
@@ -524,15 +648,20 @@ def collect_calendar(config: dict, since_days: Optional[int] = None) -> list[Ema
             if when is None:
                 continue
             uid = str(getattr(item, "GlobalAppointmentID", "") or getattr(item, "EntryID", ""))
+            modified = _local(getattr(item, "LastModificationTime", None))
+            stamp = modified.isoformat() if modified else ""
+            known = bodies.get((uid, stamp)) if stamp else None
+            message_id = "calendar:%s:%s" % (uid, when.date().isoformat())
+            uids[message_id] = stamp
             events.append(
                 Email(
-                    message_id="calendar:%s:%s" % (uid, when.date().isoformat()),
+                    message_id=message_id,
                     subject=str(item.Subject or ""),
                     sender=str(getattr(item, "Organizer", "") or ""),
                     to=str(getattr(item, "RequiredAttendees", "") or ""),
                     cc=str(getattr(item, "OptionalAttendees", "") or ""),
                     date=when,
-                    body_text=str(getattr(item, "Body", "") or ""),
+                    body_text=known if known is not None else str(getattr(item, "Body", "") or ""),
                     source_path="outlook:Calendar",
                     entry_id=str(getattr(item, "EntryID", "") or ""),
                     end=_local(getattr(item, "End", None)),
@@ -540,4 +669,35 @@ def collect_calendar(config: dict, since_days: Optional[int] = None) -> list[Ema
             )
         except Exception:
             continue
-    return events
+    rows = {event.message_id: _event_to_row(event, uids.get(event.message_id, "")) for event in events}
+    if since is not None:
+        changed = {row["uid"] for row in rows.values()}
+        start_aware, end_aware = start.astimezone(), end.astimezone()
+        for key, row in cached.items():
+            if key in rows or row.get("uid") in changed:
+                continue
+            try:
+                when = datetime.fromisoformat(row["date"])
+            except (KeyError, ValueError):
+                continue
+            if start_aware <= (when if when.tzinfo else when.astimezone()) <= end_aware:
+                rows[key] = row
+    new_meta = {
+        "scope": scope_key,
+        "last_read": now.isoformat(timespec="seconds"),
+        "last_full": now.isoformat(timespec="seconds") if since is None else meta.get("last_full", ""),
+    }
+    _save_cache(calendar_path, rows, new_meta)
+    print("outlook: calendar %s read, %d changed, %d total" % ("incremental" if since else "full", len(events), len(rows)))
+    return [_row_to_event(row) for row in rows.values()]
+
+
+def _event_to_row(event: Email, modified: str = "") -> dict:
+    uid = event.message_id[len("calendar:"):].rsplit(":", 1)[0]
+    return dict(_email_to_row(event), end=event.end.isoformat() if event.end else "", uid=uid, modified=modified)
+
+
+def _row_to_event(row: dict) -> Email:
+    event = _row_to_email(row, "Calendar")
+    event.end = datetime.fromisoformat(row["end"]) if row.get("end") else None
+    return event
