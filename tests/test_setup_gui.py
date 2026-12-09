@@ -93,5 +93,16 @@ class SetupGuiTests(unittest.TestCase):
         self.assertEqual(cfg["me"]["email"], "a@b.c")
         self.assertEqual(cfg["tools"]["wire_diagram_builder"], exe.as_posix())
 
+    def test_dict_tool_shows_path_and_keeps_args(self):
+        exe = self.dir / "WireDiagramBuilder.exe"
+        exe.write_bytes(b"")
+        base = dict(self.example)
+        base["tools"] = {"wire_diagram_builder": {"path": "C:/old.exe", "args": ["--x", "{project_folder}"]}}
+        self.assertEqual(setup_gui.form_from_config(base)["wire_diagram_builder"], "C:/old.exe")
+        cfg, errors, _w = setup_gui.build_config(self.form(wire_diagram_builder=str(exe)), base)
+        self.assertEqual(errors, [])
+        self.assertEqual(cfg["tools"]["wire_diagram_builder"],
+                         {"path": exe.as_posix(), "args": ["--x", "{project_folder}"]})
+
 if __name__ == "__main__":
     unittest.main()

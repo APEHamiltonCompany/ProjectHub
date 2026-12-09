@@ -90,6 +90,12 @@ class BuildConfigTests(unittest.TestCase):
         self.assertEqual(cfg["eml_folders"], ["email_drop"])
         self.assertEqual(cfg["tools"], {"wire_diagram_builder": ""})
 
+    def test_dict_tool_keeps_args(self):
+        base = example_base()
+        base["tools"] = {"wire_diagram_builder": {"path": "C:/old.exe", "args": ["--x"]}}
+        cfg = setup_wizard.build_config(base, {"wire_diagram_builder": "C:\\new.exe", "port": 8765})
+        self.assertEqual(cfg["tools"], {"wire_diagram_builder": {"path": "C:/new.exe", "args": ["--x"]}})
+
 
 class RerunTests(unittest.TestCase):
     def test_rerun_uses_existing_config_and_writes_backup(self):

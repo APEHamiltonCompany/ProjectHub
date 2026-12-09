@@ -15,7 +15,7 @@ Chrome extension that turns a Project Hub project page into a Chrome tab group, 
 2. Open a project page, for example `http://localhost:8765/p/0200000`. The extension works on any port when you use `localhost` or `127.0.0.1` (for example, `http://localhost:8766`).
 3. Click **Open as tab group**.
 
-The extension asks the hub for the project's links, then either adds any missing links to the existing tab group whose title matches the project or creates a new group containing the hub page plus every link. Links that are already open as loose (ungrouped) tabs, for example after **Open all links**, are moved into the group instead of being skipped. Group titles look like `Acme SO-123456 / 0200000`.
+The extension asks the hub for the project's links, then either adds any missing links to the existing tab group whose title matches the project or creates a new group containing the hub page plus every link. The hub also adds the D365 Sales orders list for projects with an SO, or the D365 Quotations list for QTE-only projects. Links that are already open as loose (ungrouped) tabs, for example after **Open all links**, are moved into the group instead of being skipped. Group titles look like `Acme SO-123456 / 0200000`.
 
 Every click ends with a message at the bottom of the hub page: either "Tab group ... ready" or the reason it failed.
 

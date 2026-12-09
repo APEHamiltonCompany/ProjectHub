@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 
 from tracker import notes
 from tracker import projects as projects_mod
-from tracker.hub.app import create_app
+from tracker.hub.app import D365_QTE_URL, D365_SO_URL, create_app
 
 HOST = {"Host": "127.0.0.1:8765"}
 ORIGIN = "http://127.0.0.1:8765"
@@ -450,10 +450,27 @@ class HubAppTests(unittest.TestCase):
         self.assertEqual(payload["title"], "Acme QTE-1")
         self.assertEqual(payload["hub_url"], "http://localhost:8765/p/0207000")
         urls = [link["url"] for link in payload["links"]]
-        self.assertEqual(urls, ["https://example.com/sp"])
+        self.assertEqual(urls, ["https://example.com/sp", D365_QTE_URL])
 
         plain = self.client.get("/api/project/0207000/links", headers=dict(HOST, **{"Origin": ORIGIN}))
         self.assertIsNone(plain.headers.get("Access-Control-Allow-Origin"))
+
+    def links_for(self, so: list, qte: list) -> list:
+        snapshot = self.snapshot()
+        snapshot["projects"][0]["so"] = so
+        snapshot["projects"][0]["qte"] = qte
+        self.snapshot_path.write_text(json.dumps(snapshot), encoding="utf-8")
+        response = self.client.get("/api/project/0207000/links", headers=HOST)
+        self.assertEqual(response.status_code, 200)
+        return [link["url"] for link in response.get_json()["links"]]
+
+    def test_links_endpoint_d365_by_project_type(self):
+        self.assertEqual(self.links_for(["SO-1"], ["QTE-1"])[-1], D365_SO_URL)
+        self.assertNotIn(D365_QTE_URL, self.links_for(["SO-1"], ["QTE-1"]))
+        self.assertEqual(self.links_for([], ["QTE-1"])[-1], D365_QTE_URL)
+        urls = self.links_for([], [])
+        self.assertNotIn(D365_SO_URL, urls)
+        self.assertNotIn(D365_QTE_URL, urls)
 
     def test_links_add_and_remove(self):
         added = self.post(

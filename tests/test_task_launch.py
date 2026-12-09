@@ -321,6 +321,14 @@ class TaskLaunchTests(unittest.TestCase):
         response = self.tool_post(app, "/api/task/launch", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["launched"], str(self.exe))
+        self.assertEqual(self.launched, [[str(self.exe), "--project-folder", str(self.folder)]])
+        written = json.loads((self.folder / ".projectdata" / "project.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["written_by"], "ProjectHub")
+
+    def test_wire_diagram_builder_explicit_args_override_default(self):
+        app = self.tool_app({"wire_diagram_builder": {"path": str(self.exe), "args": []}})
+        response = self.tool_post(app, "/api/task/launch", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
+        self.assertEqual(response.status_code, 200)
         self.assertEqual(self.launched, [str(self.exe)])
 
     def test_unset_tool_has_no_launch_button(self):
@@ -374,7 +382,11 @@ class TaskLaunchTests(unittest.TestCase):
         )
 
     def test_string_tool_launch_stays_a_string(self):
-        app = self.tool_app({"wire_diagram_builder": str(self.exe)})
+        app = self.tool_app({"other_tool": str(self.exe)}, [
+            {"id": "p0207000-review_cpr_so", "stage": "Pre-Fabrication", "title": "Review CPR/SO",
+             "launch": "tool:other_tool"},
+            {"id": "time_estimate", "stage": "Pre-Fabrication", "title": "Time estimate"},
+        ])
         response = self.tool_post(app, "/api/task/launch", {"key": "0207000", "task_id": "p0207000-review_cpr_so"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.launched, [str(self.exe)])
@@ -651,6 +663,38 @@ class CompliancePartLaunchTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         dest = self.folder / "APE Custom 0207777 Compliance_V1.0.0.docx"
         self.assertEqual(response.get_json()["created"], [str(dest)])
+        self.assertEqual(self.launched, [str(dest)])
+
+    def test_existing_project_form_does_not_skip_part_generation(self):
+        old = self.folder / "APE Custom 0207000 Compliance_V1.0.0.docx"
+        old.write_bytes(b"old")
+        self.write_note(
+            [{"part_number": "0201234", "name": "Test Carrier"}, {"part_number": "0207777", "name": "Nest"}]
+        )
+        response = self.launch()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            [row["part_number"] for row in response.get_json()["choose_parts"]], ["0201234", "0207777"]
+        )
+        self.assertEqual(self.launched, [])
+        response = self.launch(["0201234"])
+        self.assertEqual(response.status_code, 200)
+        dest = self.folder / "APE Custom 0201234 Compliance_V1.0.0.docx"
+        self.assertEqual(response.get_json()["created"], [str(dest)])
+        self.assertIn("Test Carrier", document_xml(dest))
+        self.assertEqual(old.read_bytes(), b"old")
+
+    def test_existing_part_form_is_marked_and_reopened(self):
+        self.write_note(
+            [{"part_number": "0201234", "name": "Test Carrier"}, {"part_number": "0207777", "name": "Nest"}]
+        )
+        self.launch(["0201234"])
+        self.launched.clear()
+        response = self.launch()
+        self.assertEqual([row["exists"] for row in response.get_json()["choose_parts"]], [True, False])
+        response = self.launch(["0201234"])
+        dest = self.folder / "APE Custom 0201234 Compliance_V1.0.0.docx"
+        self.assertEqual(response.get_json()["existing"], [str(dest)])
         self.assertEqual(self.launched, [str(dest)])
 
     def test_both_parts_open_two_files(self):

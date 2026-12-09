@@ -44,6 +44,21 @@ def _fwd(value) -> str:
     return str(value or "").replace("\\", "/")
 
 
+def tool_path(spec) -> str:
+    if isinstance(spec, dict):
+        return str(spec.get("path") or "")
+    return str(spec or "")
+
+
+def set_tool_path(spec, path: str):
+    """Keep a dict tool's args/options and only replace its path."""
+    if isinstance(spec, dict):
+        updated = dict(spec)
+        updated["path"] = path
+        return updated
+    return path
+
+
 def _git(key: str) -> str:
     try:
         result = subprocess.run(
@@ -116,7 +131,9 @@ def build_config(base: dict, answers: dict) -> dict:
         folders.append(extra)
     cfg["eml_folders"] = folders
     tools = dict(cfg.get("tools") or {})
-    tools["wire_diagram_builder"] = _fwd(answers.get("wire_diagram_builder"))
+    tools["wire_diagram_builder"] = set_tool_path(
+        tools.get("wire_diagram_builder"), _fwd(answers.get("wire_diagram_builder"))
+    )
     cfg["tools"] = tools
     hub = dict(cfg.get("hub") or {})
     hub["port"] = int(answers.get("port") or 8765)
@@ -150,7 +167,7 @@ def stored_answers(base: dict) -> dict:
         "vault": base.get("vault") or "",
         "personal_tasks_path": base.get("personal_tasks_path") or "",
         "time_estimate_template": base.get("time_estimate_template") or "",
-        "wire_diagram_builder": (base.get("tools") or {}).get("wire_diagram_builder") or "",
+        "wire_diagram_builder": tool_path((base.get("tools") or {}).get("wire_diagram_builder")),
         "port": (base.get("hub") or {}).get("port") or "",
         "backup_path": (base.get("backup_vault") or {}).get("path") or "",
         "backup_daily_time": (base.get("backup_vault") or {}).get("daily_time") or "",

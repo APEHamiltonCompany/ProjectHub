@@ -86,7 +86,7 @@ def form_from_config(cfg: dict) -> dict:
     return {
         "name": str(me.get("name") or ""),
         "email": str(me.get("email") or ""),
-        "wire_diagram_builder": str((cfg.get("tools") or {}).get("wire_diagram_builder") or ""),
+        "wire_diagram_builder": setup_wizard.tool_path((cfg.get("tools") or {}).get("wire_diagram_builder")),
         "initials": str(ape.get("my_initials") or ""),
         "vault": str(cfg.get("vault") or ""),
         "folder_layout": str(cfg.get("project_folder_layout") or LAYOUT_CUSTOMER),
@@ -165,7 +165,7 @@ def build_config(form: dict, base: dict) -> tuple[dict, list[str], list[str]]:
     if tool and not Path(tool).is_file():
         errors.append("WireDiagramBuilder.exe not found: %s" % tool)
     tools = dict(cfg.get("tools") or {})
-    tools["wire_diagram_builder"] = tool
+    tools["wire_diagram_builder"] = setup_wizard.set_tool_path(tools.get("wire_diagram_builder"), tool)
     cfg["tools"] = tools
 
     vault = _path(form["vault"])

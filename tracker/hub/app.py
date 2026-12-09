@@ -212,14 +212,21 @@ def tool_path(spec) -> str:
     return str(spec or "").strip()
 
 
-def tool_args(spec) -> list[str]:
-    if not isinstance(spec, dict):
-        return []
-    return [str(item) for item in spec.get("args") or []]
+DEFAULT_TOOL_ARGS = {"wire_diagram_builder": ["--project-folder", "{project_folder}"]}
+D365_SO_URL = "https://rno.operations.dynamics.com/?cmp=RNO&mi=SalesTableListPage"
+D365_QTE_URL = "https://rno.operations.dynamics.com/?cmp=RNO&mi=SalesQuotationListPage"
+
+
+def tool_args(spec, name: str = "") -> list[str]:
+    if isinstance(spec, dict) and "args" in spec:
+        return [str(item) for item in spec.get("args") or []]
+    return list(DEFAULT_TOOL_ARGS.get(str(name or "").strip(), []))
 
 
 def tool_needs_context(name: str, spec) -> bool:
-    return str(name or "").strip() == "parts_list_helper" or bool(isinstance(spec, dict) and spec.get("project_context"))
+    return str(name or "").strip() in ("parts_list_helper", "wire_diagram_builder") or bool(
+        isinstance(spec, dict) and spec.get("project_context")
+    )
 
 
 def _ref_buckets(ref: str) -> tuple[list[str], list[str]]:
@@ -695,7 +702,7 @@ def create_app(
         path = tool_path(spec)
         if not path:
             raise LookupError("tool not configured: %s" % name)
-        args = tool_args(spec) + [str(item) for item in extra or []]
+        args = tool_args(spec, name) + [str(item) for item in extra or []]
         return [path] + [fill_tokens(item, tokens) for item in args]
 
     def launch_argv(key: str, task_id: str) -> object:
@@ -903,12 +910,24 @@ def create_app(
         opener(str(path))
         return {"launched": str(path), "created": [], "existing": [str(path)]}
 
+    def per_part_with_parts(project: dict, name: str) -> bool:
+        """True when the item (or the group's chosen item) is per-part and the note lists 020 custom parts."""
+        frontmatter = project_frontmatter(project)
+        item = project_files.item_by_id(cfg, name)
+        group = project_files.group_by_id(cfg, name)
+        if item is None and group is not None:
+            choice = project_files.read_choices(cfg, frontmatter).get(group["id"])
+            if choice and choice != project_files.NONE:
+                item = project_files.item_by_id(cfg, choice)
+        return bool(item and item.get("per_part") and project_files.custom_parts(frontmatter))
+
     def open_project_file(key: str, name: str, parts=None, file: str = "", create: bool = False) -> dict:
         """Open a project file (an item id or a group id): an existing match, else a copy of the template."""
         project = project_by_key(key)
         if project is None:
             raise LookupError("unknown project")
-        if not create and parts is None:
+        per_part = not file and per_part_with_parts(project, name)
+        if not create and parts is None and not per_part:
             found, group, link = found_project_files(project, name)
             by_name = {found_name.lower(): (found_item, found_name) for found_item, found_name in found}
             if file:
@@ -2615,14 +2634,22 @@ def create_app(
         if project is None:
             return jsonify({"error": "unknown project"}), 404
         state = state_mod.load(state_path)
-        links = project_links(project, state)
+        links = [{"title": link["title"], "url": link["url"]} for link in project_links(project, state)]
+        if project.get("so"):
+            d365 = {"title": "D365 Sales orders", "url": D365_SO_URL}
+        elif project.get("qte"):
+            d365 = {"title": "D365 Quotations", "url": D365_QTE_URL}
+        else:
+            d365 = None
+        if d365 and all(link["url"] != d365["url"] for link in links):
+            links.append(d365)
         ident = (project.get("so") or project.get("qte") or [""])[0]
         title = ("%s %s" % (project.get("customer") or "", ident)).strip()
         payload = {
             "key": key,
             "title": title or project.get("name") or key,
             "hub_url": "http://localhost:%d/p/%s" % (port, key),
-            "links": [{"title": link["title"], "url": link["url"]} for link in links],
+            "links": links,
         }
         response = jsonify(payload)
         origin = request.headers.get("Origin") or ""
