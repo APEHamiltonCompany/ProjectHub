@@ -748,6 +748,10 @@
     if (action === "auto-created-dismiss") {
       return post("/api/auto-created/dismiss", { key: target.getAttribute("data-key") || "" }).then(function () { window.location.reload(); }).catch(fail);
     }
+    if (action === "outlook-retry") {
+      busy(target, true);
+      return post("/api/outlook/retry", {}).then(function () { toast("Reading Outlook again\u2026"); waitForRefresh(window.location.pathname, 180000); }).catch(function (error) { busy(target, false); fail(error); });
+    }
     if (action === "owner-flag-dismiss") {
       return post("/api/owner-flags/dismiss", { key: target.getAttribute("data-key") || "" }).then(function () { window.location.reload(); }).catch(fail);
     }

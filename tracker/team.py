@@ -601,6 +601,8 @@ def finish_outgoing(cfg: dict, reassigned: dict, roster: list[dict] | None = Non
     for request in my_transfers(cfg, roster)["outgoing"]:
         if request.get("state") != "imported" or str(request.get("id")) in done:
             continue
+        if ((request.get("replies") or {}).get(request.get("from") or "") or {}).get("status") == "cleaned":
+            continue
         name = request.get("name") or request.get("key") or ""
         to = request.get("to") or ""
         reply = (request.get("replies") or {}).get(to) or {}

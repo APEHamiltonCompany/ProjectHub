@@ -1,3 +1,9 @@
+{% if outlook_paused %}
+<section class="pending">
+  <div class="pending-head"><span class="badge">Outlook paused</span><button type="button" class="btn small" data-action="outlook-retry">Retry now</button></div>
+  <p class="small">Outlook refused the last read ({{ outlook_paused.error }}). Refreshes use the cached mail and calendar until {{ (outlook_paused.until or "")[11:16] }}. If Outlook shows an error, close Outlook and Teams, start Outlook again, then click Retry now.</p>
+</section>
+{% endif %}
 {% if auto_create.blocked %}
 <section class="pending">
   <div class="pending-head"><span class="badge">Automatic project creation paused</span></div>

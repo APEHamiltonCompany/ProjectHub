@@ -306,6 +306,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
 .side-refresh .btn { background: transparent; border-color: var(--sidebar-text); color: var(--sidebar-text); }
 .side-refresh .btn:hover { background: var(--sidebar-2); color: var(--sidebar-text); border-color: var(--sidebar-text); }
 .side-refresh-state { font-size: 11px; color: var(--sidebar-muted); }
+.side-refresh-state.side-refresh-stale { color: #FFFFFF; background: var(--bad-fill); padding: 2px 6px; border-radius: 4px; font-weight: 600; }
+.stale-banner code { background: rgba(0, 0, 0, 0.2); color: #FFFFFF; padding: 1px 4px; border-radius: 3px; word-break: break-word; }
 
 .main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 
@@ -1126,6 +1128,7 @@ textarea#note-text {
 .tv-bar.tv-late { background: var(--st-overdue); }
 .tv-today { position: absolute; top: 0; bottom: 0; border-left: 2px solid var(--warn-fill); }
 .tv-muted { color: var(--muted); }
+.tv-stale { color: var(--bad-fill); font-weight: 600; }
 .tv-flag { background: var(--accent-soft); border-radius: 3px; padding: 0 4px; font-size: 11px; }
 .tv-fold > summary { cursor: pointer; user-select: none; }
 .tv-fold > summary h3 { display: inline; }

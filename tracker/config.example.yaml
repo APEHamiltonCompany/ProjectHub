@@ -39,12 +39,17 @@ outlook_com:
   # output/outlook_cache.json. A full read happens when the last one is older than full_read_hours.
   incremental: true
   full_read_hours: 24
+  # Outlook is only read on weekdays (not holidays below) within these hours; other refreshes use the cached
+  # mail and calendar. Blank ("") reads at any time.
+  read_hours: "05:00-17:00"
+  # After Outlook refuses a read, skip it for this many minutes (Home shows a Retry now button). 0 = never pause.
+  backoff_minutes: 60
 me:
   # Your name exactly as it appears in PM kickoff schedules.
   name: ""
   # Not currently used by the code.
   email: ""
-# Company holidays; skipped when counting business-day deadlines.
+# Company holidays; skipped when counting business-day deadlines and for Outlook reads.
 holidays:
   - 2026-11-26
   - 2026-11-27
@@ -123,6 +128,8 @@ timezone: local
 hub:
   port: 8765
   refresh_minutes: 15
+  # Red "Stale data" banner when refreshes keep failing and the last good one is older than this (0 turns it off).
+  stale_hours: 2
   # Windows notification for new assignments.
   toast: true
 # Not currently used by the code.
