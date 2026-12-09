@@ -3,11 +3,14 @@
 {% if file_groups %}
 <div class="row file-choices">
   {% for group in file_groups %}
+  {% set pick = default_file_choice(group, level) %}
+  {% set repeat = group.repeat == "repeat_forms" and ((level or "")|trim|upper).endswith("R") %}
   <label class="small">{{ group.label }}
     <select class="file-choice" data-group="{{ group.id }}" aria-label="{{ group.label }}">
       <option value="">Choose...</option>
-      {% for option in group.options %}<option value="{{ option.id }}">{{ option.label }}</option>{% endfor %}
-      {% if group.none_allowed %}<option value="none">None</option>{% endif %}
+      {% for option in group.options %}<option value="{{ option.id }}"{% if option.id == pick %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
+      {% if repeat %}<option value="repeat_forms"{% if pick == "repeat_forms" %} selected{% endif %}>Repeat part forms</option>{% endif %}
+      {% if group.none_allowed %}<option value="none"{% if pick == "none" %} selected{% endif %}>None</option>{% endif %}
     </select>
   </label>
   {% endfor %}

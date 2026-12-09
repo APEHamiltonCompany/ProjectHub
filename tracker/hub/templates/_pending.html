@@ -1,12 +1,18 @@
 {% from "_file_choices.html" import file_choice_selects with context %}
-{% for entry in pending %}
+{% set pending_groups = [
+  ("email", "Assignment emails", pending|rejectattr("source", "in", ["sheet", "schedule"])|list),
+  ("sheet", "Tracker sheet", pending|selectattr("source", "equalto", "sheet")|list),
+  ("schedule", "Schedule", pending|selectattr("source", "equalto", "schedule")|list),
+] %}
+{% for group_id, group_label, group_rows in pending_groups if group_rows %}
+<section class="panel pending-group" data-fold="pending-{{ group_id }}" data-fold-open>
+  <div class="panel-head"><h2>New assignments &middot; {{ group_label }}</h2><span class="small muted">{{ group_rows|length }}</span></div>
+{% for entry in group_rows %}
 {% set parsed = entry.parsed or {} %}
 <section class="pending" data-message-id="{{ entry.message_id }}">
   <div class="pending-head">
     <span class="badge">New assignment</span>
     {% if entry.test %}<span class="badge level">TEST</span>{% endif %}
-    {% if entry.source == "sheet" %}<span class="badge level">FROM TRACKER SHEET</span>{% endif %}
-    {% if entry.source == "schedule" %}<span class="badge level">From schedule</span>{% endif %}
     <h3>{{ entry.subject }}</h3>
   </div>
   <div class="small muted">
@@ -18,7 +24,8 @@
   {% if entry.team %}<div class="chips" style="margin-top:6px">{% for member in entry.team %}<span class="chip">{{ member }}</span>{% endfor %}</div>{% endif %}
   {% if entry.sharepoint %}<div class="small" style="margin-top:6px"><a href="{{ entry.sharepoint }}" target="_blank" rel="noopener">SharePoint project page</a></div>{% endif %}
   <div class="row">
-    <input type="text" class="folder-input" data-message-id="{{ entry.message_id }}" value="{{ entry.suggested_folder or '' }}" aria-label="Folder name">
+    <input type="text" class="folder-input" data-message-id="{{ entry.message_id }}" value="{{ entry.suggested_folder or '' }}" aria-label="Folder name"{% if entry.group_folders %} list="groups-{{ loop.index }}" title="Pick a group folder from the list to put the project inside it"{% endif %}>
+    {% if entry.group_folders %}<datalist id="groups-{{ loop.index }}"><option value="{{ entry.suggested_folder }}">{% for option in entry.group_folders %}<option value="{{ option }}">{% endfor %}</datalist>{% endif %}
     <button type="button" class="btn primary" data-action="create" data-message-id="{{ entry.message_id }}">Create project</button>
     <button type="button" class="btn" data-action="preview" data-message-id="{{ entry.message_id }}">Preview note</button>
   </div>
@@ -40,5 +47,7 @@
     <button type="button" class="btn danger" data-action="dismiss" data-message-id="{{ entry.message_id }}">Dismiss</button>
   </div>
   <pre class="preview" data-message-id="{{ entry.message_id }}" hidden></pre>
+</section>
+{% endfor %}
 </section>
 {% endfor %}

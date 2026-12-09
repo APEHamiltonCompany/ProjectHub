@@ -116,6 +116,39 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(self.stage("All  Finished SO-1", rules), "Completion")
         self.assertEqual(self.stage("Closeout SO-1", rules), "")
 
+    def test_assignment_only_at_subject_start(self):
+        revised = "Revised Time Estimates: Project Assignment - Acme | SO-123456 | Integration | L2"
+        self.assertEqual(self.stage(ASSIGNMENT), "Pre-Kickoff")
+        self.assertEqual(self.stage(revised), "")
+        cfg = {"email_rules": [{"id": "assignment", "stage": "Pre-Kickoff", "keywords": "Project Assignment -"}]}
+        rules = rules_mod.load_rules(RULES, cfg)
+        self.assertTrue(rules["triggers"][0].get("at_start"))
+        self.assertEqual(self.stage(ASSIGNMENT, rules), "Pre-Kickoff")
+        self.assertEqual(self.stage(revised, rules), "")
+
+    def test_stale_assignment_pruned(self):
+        from tracker import tracker as tracker_mod
+
+        revised = {"subject": "Revised Time Estimates: Project Assignment - Acme | SO-123456", "status": "new"}
+        self.assertTrue(tracker_mod.stale_assignment("m1", revised, self.rules, {}))
+        self.assertFalse(tracker_mod.stale_assignment("m1", {"subject": ASSIGNMENT, "status": "new"}, self.rules, {}))
+        self.assertFalse(tracker_mod.stale_assignment("m1", dict(revised, status="dismissed"), self.rules, {}))
+        self.assertFalse(tracker_mod.stale_assignment("m1", dict(revised, source="sheet"), self.rules, {}))
+        self.assertFalse(tracker_mod.stale_assignment("m1", revised, self.rules, {"m1": "assignment"}))
+
+    def test_rebuild_pending_keeps_decided_and_received(self):
+        from tracker import tracker as tracker_mod
+
+        pending = {
+            "a": {"source": "sheet", "status": "new", "received": "2026-01-01"},
+            "b": {"source": "sheet", "status": "new"},
+            "c": {"source": "sheet", "status": "dismissed"},
+            "d": {"subject": ASSIGNMENT, "status": "new"},
+        }
+        out = tracker_mod.rebuild_pending(pending, "sheet", lambda kept: {"a": {"source": "sheet", "status": "new", "received": "2026-06-01"}})
+        self.assertEqual(sorted(out), ["a", "c", "d"])
+        self.assertEqual(out["a"]["received"], "2026-01-01")
+
 
 class NoteAndManualStageTests(unittest.TestCase):
     def setUp(self):

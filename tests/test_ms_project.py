@@ -1194,7 +1194,7 @@ class HubScheduleTests(unittest.TestCase):
         }
         self.state_path.write_text(json.dumps({"ui": {}, "pending": {"schedule:13": entry}}), encoding="utf-8")
         page = self.page("/")
-        self.assertIn("From schedule", page)
+        self.assertIn("New assignments &middot; Schedule", page)
         self.assertIn("Schedule - Delta | QTE-047606 | Table", page)
 
     def test_settings_ms_project_path(self):

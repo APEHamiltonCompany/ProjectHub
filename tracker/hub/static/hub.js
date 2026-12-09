@@ -738,6 +738,7 @@
     if (action === "project-file-link") { return linkProjectFile(target); }
     if (action === "folder-file-open") { event.preventDefault(); return openFolderFile(target, false); }
     if (action === "folder-file-reveal") { return openFolderFile(target, true); }
+    if (action === "part-forms") { return findPartForms(target); }
     if (action === "stage-bulk") { return bulkStage(target); }
     if (action === "archive-selected") { return archiveSelected(target); }
     if (action === "compliance-scan") { return complianceScan(target); }
@@ -952,18 +953,75 @@
     return text + " - building project page\u2026";
   }
 
-  function createPending(button) {
+  function pickRepeatForms(button, messageId) {
+    busy(button, true);
+    fetch("/api/pending/part_forms?message_id=" + encodeURIComponent(messageId))
+      .then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          if (!response.ok) { throw new Error(data.error || ("HTTP " + response.status)); }
+          return data;
+        });
+      })
+      .then(function (data) {
+        busy(button, false);
+        var ui = fileModal("repeat-forms-modal", "Repeat part forms to copy");
+        var boxes = [];
+        if (!data.parts.length) {
+          var none = document.createElement("li");
+          none.className = "muted small";
+          none.textContent = "No 020 in the assignment subject - the Compliance template will be copied.";
+          ui.list.appendChild(none);
+        }
+        data.parts.forEach(function (part) {
+          var head = document.createElement("li");
+          head.className = "small";
+          head.innerHTML = "<strong></strong>";
+          head.firstChild.textContent = part.part + (part.forms.length ? "" : " - no saved form");
+          ui.list.appendChild(head);
+          part.forms.forEach(function (form) {
+            var row = document.createElement("label");
+            row.className = "check-field";
+            var box = document.createElement("input");
+            box.type = "checkbox";
+            box.value = form.file || form.name;
+            box.checked = !!form.pick;
+            boxes.push(box);
+            row.appendChild(box);
+            var detail = [form.label, form.version ? "v" + form.version : "", form.modified];
+            row.appendChild(document.createTextNode(form.name + " \u2014 " + detail.filter(Boolean).join(" \u00b7 ")));
+            var li = document.createElement("li");
+            li.appendChild(row);
+            ui.list.appendChild(li);
+          });
+        });
+        var go = document.createElement("button");
+        go.type = "button";
+        go.className = "btn primary";
+        go.textContent = "Create project";
+        ui.foot.appendChild(go);
+        go.addEventListener("click", function () {
+          var chosen = boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
+          if (!chosen.length && !window.confirm("No form selected - copy the blank Compliance template instead?")) { return; }
+          ui.close();
+          createPending(button, chosen);
+        });
+        go.focus();
+      })
+      .catch(function (error) { busy(button, false); fail(error); });
+  }
+
+  function createPending(button, repeatFiles) {
     var messageId = button.getAttribute("data-message-id");
     var input = document.querySelector('.folder-input[data-message-id="' + messageId + '"]');
     var choices = fileChoices(button.closest(".pending"));
     if (!choices) { return; }
+    var repeat = Object.keys(choices).some(function (group) { return choices[group] === "repeat_forms"; });
+    if (repeat && !repeatFiles) { return pickRepeatForms(button, messageId); }
     busy(button, true);
     toast("Creating project\u2026");
-    post("/api/pending/create", {
-      message_id: messageId,
-      folder_name: input ? input.value : "",
-      choices: choices
-    }).then(function (data) {
+    var payload = { message_id: messageId, folder_name: input ? input.value : "", choices: choices };
+    if (repeat) { payload.repeat_files = repeatFiles; }
+    post("/api/pending/create", payload).then(function (data) {
       toast(createdMessage(data));
       waitForRefresh(data.key_url, (data.files_skipped || []).length ? 8000 : 180000);
     }).catch(function (error) {
@@ -2110,6 +2168,64 @@
     create.addEventListener("click", function () { createWith({}); });
   }
 
+  function findPartForms(button) {
+    var key = button.getAttribute("data-key");
+    var input = button.getAttribute("data-input") ? document.getElementById(button.getAttribute("data-input")) : null;
+    var part = input ? input.value.trim() : button.getAttribute("data-part");
+    if (!part) { toast("Type a 020 part number"); return; }
+    busy(button, true);
+    fetch("/api/projects/part_forms?key=" + encodeURIComponent(key) + "&part=" + encodeURIComponent(part))
+      .then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          if (!response.ok) { throw new Error(data.error || ("HTTP " + response.status)); }
+          return data;
+        });
+      })
+      .then(function (data) {
+        busy(button, false);
+        var ui = fileModal("part-forms-modal", "Saved compliance forms: " + part);
+        if (!data.forms.length) {
+          var empty = document.createElement("p");
+          empty.className = "muted small";
+          empty.textContent = "No saved form for this part in Custom Parts - use Compliance under Project files for the blank template.";
+          ui.card.insertBefore(empty, ui.list);
+          return;
+        }
+        var boxes = [];
+        data.forms.forEach(function (form, index) {
+          var row = document.createElement("label");
+          row.className = "check-field";
+          var box = document.createElement("input");
+          box.type = "checkbox";
+          box.value = form.file || form.name;
+          box.checked = index === 0 && form.rank === 0 && !form.older && !form.in_project;
+          boxes.push(box);
+          row.appendChild(box);
+          var detail = [form.label, form.version ? "v" + form.version : "", form.modified, form.in_project ? "already in project" : ""];
+          row.appendChild(document.createTextNode(form.name + " \u2014 " + detail.filter(Boolean).join(" \u00b7 ")));
+          var li = document.createElement("li");
+          li.appendChild(row);
+          ui.list.appendChild(li);
+        });
+        var copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "btn primary";
+        copy.textContent = "Copy to project";
+        ui.foot.appendChild(copy);
+        copy.addEventListener("click", function () {
+          var chosen = boxes.filter(function (box) { return box.checked; }).map(function (box) { return box.value; });
+          if (!chosen.length) { toast("Select at least one form"); return; }
+          busy(copy, true);
+          post("/api/projects/part_forms/copy", { key: key, part: part, files: chosen }).then(function (result) {
+            ui.close();
+            toast(result.created.length ? "Copied " + result.created.length + " form(s) - reload to refresh the list" : "Already in the project - opened");
+          }).catch(function (error) { busy(copy, false); fail(error); });
+        });
+        copy.focus();
+      })
+      .catch(function (error) { busy(button, false); fail(error); });
+  }
+
   function linkProjectFile(button) {
     var key = button.getAttribute("data-key");
     var item = button.getAttribute("data-item");
@@ -3101,7 +3217,7 @@
 
   function initFoldPanels() {
     document.querySelectorAll("section[data-fold]").forEach(function (section) {
-      var head = section.querySelector(".panel-head");
+      var head = section.querySelector(":scope > .panel-head, :scope > .pending-head");
       if (!head) { return; }
       var storeKey = "hub.fold." + section.getAttribute("data-fold");
       var button = document.createElement("button");

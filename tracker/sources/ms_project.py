@@ -753,11 +753,18 @@ def _finished(item: dict, today: date) -> bool:
 
 
 def schedule_pending(
-    data: dict, cfg: dict, projects: list, pending: dict, now_iso: str
+    data: dict, cfg: dict, projects: list, pending: dict, now_iso: str, sheet_rows: list | None = None
 ) -> dict[str, dict]:
-    """Assigned schedule projects that are mine and not in the vault yet, as pending-assignment dicts."""
+    """Assigned schedule projects that are mine and not in the vault yet, as pending-assignment dicts. With the tracker
+    sheet rows: orders on a Completed tab are skipped, and so are orders of a job (sheet Project ID) that already has a
+    folder or a waiting assignment."""
     matched = ape_sheet._project_keys(projects)
     taken = ape_sheet._pending_keys(pending)
+    completed = ape_sheet.completed_keys(sheet_rows or [])
+    ids = ape_sheet.project_ids(sheet_rows or [])
+    owned = ape_sheet.owned_jobs(projects, ids)
+    waiting = ape_sheet.waiting_jobs(pending, ids)
+    dismissed = {so for project in projects or () for so in getattr(project, "so_dismissed", None) or ()}
     try:
         today = datetime.fromisoformat(now_iso).date()
     except (TypeError, ValueError):
@@ -769,13 +776,16 @@ def schedule_pending(
         if not any(is_me(person, cfg) for person in item.get("people") or ()):
             continue
         keys = {"so": set(item.get("so") or ()), "qte": set(item.get("qte") or ()), "project_no": set()}
-        if ape_sheet._overlaps(keys, matched) or ape_sheet._overlaps(keys, taken):
+        if ape_sheet._overlaps(keys, matched) or ape_sheet._overlaps(keys, taken) or ape_sheet._overlaps(keys, completed):
+            continue
+        if ape_sheet.same_job_elsewhere(keys, ids, owned, waiting, dismissed):
             continue
         message_id = "schedule:%s" % (item.get("uid") or "")
         if message_id in (pending or {}) or message_id in result:
             continue
         if _finished(item, today):
             continue
+        waiting |= ape_sheet.job_ids(keys, ids)
         so = sorted(keys["so"])
         qte = sorted(keys["qte"])
         ident = so[0] if so else (qte[0] if qte else "")

@@ -21,7 +21,7 @@ PLACEHOLDERS = {"", "na", "n/a", "-", "none", "#lab id#"}
 INITIALS_RE = re.compile(r"^[A-Z]{2,3}$")
 TOKEN_RE = re.compile(r"[^A-Za-z]+")
 STATUS_NUMBER_RE = re.compile(r"^\s*(\d{1,2})")
-LEVEL_RE = re.compile(r"^\s*(L[123])\b", re.I)
+LEVEL_RE = re.compile(r"^\s*(L[1-4]R?)\b", re.I)
 HUB_STAGE_GROUPS = {
     "pre-kickoff": 1,
     "design": 2,
@@ -69,6 +69,11 @@ SHAREPOINT = "sharepoint"
 SHORTCUT_PATTERN = "ape project tracking*.url"
 NEW_ROW_DAYS = 45
 PRESALES_RE = re.compile(r"pre[\s_-]?(sale|order)", re.I)
+PRJ_RE = re.compile(r"^[A-Z]*PRJ-\d")
+PRJ_MAX_ORDERS = 6
+PRJ_MAX_CUSTOMERS = 2
+OLD_ROW_ID = "sheet-row"
+TEXT_ID = "sheet-text-"
 
 SHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -905,7 +910,83 @@ def _message_id(row: dict) -> str:
         values = keys.get(name) or []
         if values:
             return "sheet-" + values[0]
-    return "sheet-row%s%s" % (row.get("tab") or "", row.get("row") or "")
+    return _text_id(row.get("customer"), row.get("description"))
+
+
+def _text_id(customer, description) -> str:
+    text = re.sub(r"[^a-z0-9]+", "-", ("%s %s" % (customer or "", description or "")).lower()).strip("-")
+    return TEXT_ID + (text or "row")
+
+
+def migrate_row_ids(pending: dict) -> dict:
+    """Sheet entries saved under the old row-position id (sheet-row<tab><row>) move to the customer/description id;
+    when several land on one id, a decided entry (dismissed, linked, ...) wins over a waiting one."""
+    out = {message_id: entry for message_id, entry in (pending or {}).items() if not message_id.startswith(OLD_ROW_ID)}
+    for message_id, entry in (pending or {}).items():
+        if not message_id.startswith(OLD_ROW_ID):
+            continue
+        parsed = entry.get("parsed") or {}
+        new_id = _text_id(parsed.get("customer"), parsed.get("description"))
+        current = out.get(new_id)
+        if current is None or ((current.get("status") or "new") == "new" and (entry.get("status") or "new") != "new"):
+            out[new_id] = dict(entry, message_id=new_id)
+    return out
+
+
+def _customer_word(value) -> str:
+    words = re.findall(r"[a-z0-9]+", str(value or "").lower())
+    return words[0] if words else ""
+
+
+def project_ids(rows: list[dict]) -> dict[str, str]:
+    """SO/QTE -> sheet Project ID (PRJ-...), for IDs that stand for one job only: at most PRJ_MAX_ORDERS orders and
+    PRJ_MAX_CUSTOMERS customers (catch-all IDs such as PRJ-005935-0004 are shared by many customers and left out)."""
+    orders: dict[str, set[str]] = {}
+    customers: dict[str, set[str]] = {}
+    for row in rows or ():
+        project_id = str(row.get("project_id") or "").strip().upper()
+        if not PRJ_RE.match(project_id):
+            continue
+        keys = row.get("keys") or {}
+        orders.setdefault(project_id, set()).update(keys.get("so") or (), keys.get("qte") or ())
+        customers.setdefault(project_id, set()).add(_customer_word(row.get("customer")))
+    return {
+        order: project_id
+        for project_id, found in orders.items()
+        if len(found) <= PRJ_MAX_ORDERS and len(customers[project_id] - {""}) <= PRJ_MAX_CUSTOMERS
+        for order in found
+    }
+
+
+def job_ids(keys: dict, ids: dict[str, str]) -> set[str]:
+    return {ids[value] for name in ("so", "qte") for value in keys.get(name) or () if value in ids}
+
+
+def owned_jobs(projects: list, ids: dict[str, str]) -> set[str]:
+    return {job for project in projects or () for job in job_ids({"so": project.so, "qte": project.qte}, ids)}
+
+
+def waiting_jobs(pending: dict, ids: dict[str, str]) -> set[str]:
+    return {job for entry in (pending or {}).values() for job in job_ids(entry.get("parsed") or {}, ids)}
+
+
+def completed_keys(rows: list[dict]) -> dict[str, set[str]]:
+    completed = _key_sets({})
+    for row in rows or ():
+        if row.get("tab") == COMPLETED_TAB:
+            for name, values in _key_sets(row.get("keys") or {}).items():
+                completed[name] |= values
+    return completed
+
+
+def same_job_elsewhere(keys: dict, ids: dict[str, str], owned: set[str], waiting: set[str], dismissed: set[str]) -> bool:
+    """The order shares a sheet Project ID with a project folder (offered as an SO suggestion there instead, unless
+    every SO of it was dismissed as a suggestion) or with an assignment that is already waiting."""
+    jobs = job_ids(keys, ids)
+    if jobs & waiting:
+        return True
+    sos = set(keys.get("so") or ())
+    return bool(jobs & owned) and not (sos and sos <= dismissed)
 
 
 def is_presales(row: dict) -> bool:
@@ -917,34 +998,35 @@ def is_presales(row: dict) -> bool:
 def sheet_pending(
     rows: list[dict], my_initials: str, projects: list, pending: dict, now_iso: str
 ) -> dict[str, dict]:
+    """Active Projects rows that are mine and have no folder yet. The New Projects tab is only a lookup (it goes stale)."""
     matched = _project_keys(projects)
     taken = _pending_keys(pending)
-    completed = _key_sets({})
-    for row in rows or ():
-        if row.get("tab") == COMPLETED_TAB:
-            for name, values in _key_sets(row.get("keys") or {}).items():
-                completed[name] |= values
-    try:
-        today = datetime.fromisoformat(now_iso).date()
-    except (TypeError, ValueError):
-        today = date.today()
+    completed = completed_keys(rows)
+    ids = project_ids(rows)
+    owned = owned_jobs(projects, ids)
+    waiting = waiting_jobs(pending, ids)
+    dismissed = {so for project in projects or () for so in getattr(project, "so_dismissed", None) or ()}
     result: dict[str, dict] = {}
     for row in rows or ():
         if not _has_token(row.get("ae", ""), my_initials) or is_presales(row):
             continue
-        if row.get("tab") == COMPLETED_TAB or is_ongoing(row.get("so_status", "")):
-            continue
-        if row.get("tab") == "New" and not _recent(row.get("assigned", ""), today, NEW_ROW_DAYS):
+        if row.get("tab") != "Active" or is_ongoing(row.get("so_status", "")):
             continue
         group = stage_group(row.get("so_status", ""))
         if group is not None and group >= 4:
             continue
         keys = _key_sets(row.get("keys") or {})
+        message_id = _message_id(row)
+        known = (pending or {}).get(message_id)
+        if known is not None and known.get("source") == "sheet" and not (known.get("parsed") or {}).get("level"):
+            known.setdefault("parsed", {})["level"] = _level(row.get("level", ""))
         if _overlaps(keys, matched) or _overlaps(keys, taken) or _overlaps(keys, completed):
             continue
-        message_id = _message_id(row)
+        if same_job_elsewhere(keys, ids, owned, waiting, dismissed):
+            continue
         if message_id in (pending or {}) or message_id in result:
             continue
+        waiting |= job_ids(keys, ids)
         so = sorted(keys["so"])
         qte = sorted(keys["qte"])
         numbers = sorted(keys["project_no"])
@@ -1111,7 +1193,8 @@ WEAK_LINK_DAYS = 365
 def so_suggestions(rows: list[dict], projects: list[dict], today: date) -> list[dict]:
     """SO numbers the sheet shows for a project's QTE. Ticked when a sheet row lists the QTE and another row with the
     same Project ID (PRJ-...) lists the SO. Unticked when only the 7-digit project number links them (rows assigned in
-    the last year only), or when the SO already has its own project folder."""
+    the last year only), or when the SO already has its own project folder. A project's own SO also brings in the other
+    SOs of its Project ID (project_ids: single-job IDs only), e.g. the software order next to the hardware one."""
     by_project_id: dict[str, list[dict]] = {}
     for row in rows:
         project_id = str(row.get("project_id") or "").strip().upper()
@@ -1121,14 +1204,22 @@ def so_suggestions(rows: list[dict], projects: list[dict], today: date) -> list[
     for project in projects or ():
         for so in project.get("so") or ():
             owners.setdefault(str(so).upper(), project)
+    ids = project_ids(rows)
+    job_sos: dict[str, set[str]] = {}
+    for order, job in ids.items():
+        if order.startswith("SO-"):
+            job_sos.setdefault(job, set()).add(order)
     out: list[dict] = []
     for project in projects or ():
         qtes = {str(value).upper() for value in project.get("qte") or ()}
-        if not qtes:
-            continue
         have = {str(value).upper() for value in project.get("so") or ()}
+        if not qtes and not have:
+            continue
         dismissed = {str(value).upper() for value in project.get("so_dismissed") or ()}
         found: dict[str, tuple[bool, str]] = {}
+        for so in sorted(have):
+            for other in sorted(job_sos.get(ids.get(so, ""), set()) - have):
+                found.setdefault(other, (True, "%s and %s share Project ID %s on the sheet" % (so, other, ids[so])))
         for row in rows:
             keys = row.get("keys") or {}
             row_qtes = qtes & set(keys.get("qte") or ())

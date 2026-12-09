@@ -372,7 +372,9 @@ class ApeSheetTests(unittest.TestCase):
             stage="Design",
         )
         now = "2026-11-11T06:30:00-08:00"
-        entries = ape_sheet.sheet_pending(data["rows"], "AZ", [project], {}, now)
+        self.assertEqual(ape_sheet.sheet_pending(data["rows"], "AZ", [project], {}, now), {})
+        rows = [dict(row, tab="Active") if "SO-222222" in row["keys"]["so"] else row for row in data["rows"]]
+        entries = ape_sheet.sheet_pending(rows, "AZ", [project], {}, now)
         self.assertEqual(list(entries), ["sheet-SO-222222"])
         entry = entries["sheet-SO-222222"]
         self.assertEqual(entry["source"], "sheet")
@@ -383,9 +385,12 @@ class ApeSheetTests(unittest.TestCase):
         self.assertEqual(entry["suggested_folder"], "Gamma SO-222222")
         self.assertIn("Tracker sheet - Gamma | SO-222222", entry["subject"])
         dismissed = {"sheet-SO-222222": {"status": "dismissed", "parsed": {}}}
-        self.assertEqual(ape_sheet.sheet_pending(data["rows"], "AZ", [project], dismissed, now), {})
+        self.assertEqual(ape_sheet.sheet_pending(rows, "AZ", [project], dismissed, now), {})
         taken = {"other": {"status": "new", "parsed": {"so": ["SO-222222"]}}}
-        self.assertEqual(ape_sheet.sheet_pending(data["rows"], "AZ", [project], taken, now), {})
+        self.assertEqual(ape_sheet.sheet_pending(rows, "AZ", [project], taken, now), {})
+        stale = {"sheet-SO-222222": {"status": "new", "source": "sheet", "parsed": {"so": ["SO-222222"], "level": ""}}}
+        self.assertEqual(ape_sheet.sheet_pending(rows, "AZ", [project], stale, now), {})
+        self.assertEqual(stale["sheet-SO-222222"]["parsed"]["level"], "L3")
 
     def test_load_missing_path(self):
         cfg = sheet_cfg(self.root / "missing.xlsx", self.copy_dir)
