@@ -211,6 +211,19 @@ class ReassignTests(TeamBase):
         self.assertEqual(team.finish_outgoing(self.old, reassigned), [])
         self.assertTrue(team.my_transfers(self.old)["outgoing"][0]["replied"])
 
+    def test_same_project_reassigned_twice_is_cleaned_once(self):
+        self.set_role("Team Manager", "manager")
+        team.write_request(self.boss, self.row, "Old Owner", "New Owner")
+        team.write_request(self.boss, self.row, "Old Owner", "New Owner")
+        first, second = team.my_transfers(self.new)["incoming"]
+        target = Path(team.import_transfer(self.new, first)["folder"])
+        target.rename(target.with_name("SO-1 first"))
+        team.import_transfer(self.new, second)
+        reassigned = {}
+        self.assertEqual(len(team.finish_outgoing(self.old, reassigned)), 2)
+        self.assertEqual(team.finish_outgoing(self.old, reassigned), [])
+        self.assertEqual(team.finish_outgoing(self.old, reassigned), [])
+
     def test_cleanup_ignores_rewritten_note_but_requires_one(self):
         self.set_role("Team Manager", "manager")
         (self.folder / "Docs").mkdir()
