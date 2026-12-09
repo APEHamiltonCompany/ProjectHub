@@ -130,6 +130,28 @@ def parse_eml(path: str | Path) -> Optional[Email]:
     )
 
 
+def _msg_body(msg) -> str:
+    try:
+        return msg.body or ""
+    except Exception:
+        pass
+    for stream in ("__substg1.0_1000001E", "__substg1.0_1000001F"):
+        try:
+            raw = msg.getStream(stream)
+        except Exception:
+            raw = None
+        if raw:
+            encoding = "utf-16-le" if stream.endswith("1F") else "cp1252"
+            return raw.decode(encoding, errors="replace").rstrip("\x00")
+    try:
+        html = msg.htmlBody
+    except Exception:
+        html = None
+    if isinstance(html, bytes):
+        html = html.decode("cp1252", errors="replace")
+    return html_to_text(html) if html else ""
+
+
 def parse_msg(path: str | Path) -> Optional[Email]:
     path = Path(path)
     try:
@@ -145,7 +167,7 @@ def parse_msg(path: str | Path) -> Optional[Email]:
         sender = (msg.sender or "").strip()
         to = (msg.to or "").strip()
         cc = (msg.cc or "").strip()
-        body = msg.body or ""
+        body = _msg_body(msg)
         when = _aware(getattr(msg, "date", None))
         message_id = str(getattr(msg, "messageId", "") or "").strip().strip("<>")
         if not message_id:
@@ -160,6 +182,9 @@ def parse_msg(path: str | Path) -> Optional[Email]:
             body_text=body,
             source_path=str(path),
         )
+    except Exception as exc:
+        print(f"  skipped unreadable email {path}: {type(exc).__name__}: {exc}")
+        return None
     finally:
         try:
             msg.close()
@@ -195,7 +220,11 @@ def collect(folders: Iterable[str | Path], since_days: int = 120, recursive: boo
     cutoff = datetime.now().astimezone() - timedelta(days=since_days)
     emails = []
     for path in iter_email_files(folders, recursive=recursive):
-        parsed = parse_file(path)
+        try:
+            parsed = parse_file(path)
+        except Exception as exc:
+            print(f"  skipped unreadable email {path}: {type(exc).__name__}: {exc}")
+            continue
         if parsed is None:
             continue
         if parsed.date < cutoff:
