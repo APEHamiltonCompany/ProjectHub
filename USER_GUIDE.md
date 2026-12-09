@@ -56,7 +56,7 @@ Then check `tracker\config.yaml`:
 - `email_rules`: the email rules from the setup window (see 2.6). Leave it out to use the defaults in `tracker\rules.yaml`.
 - `hub.port` (8765), `hub.refresh_minutes` (15), `hub.toast` (true = Windows notification for new assignments).
 - `backup_vault`: the offline copy of your projects (see 2.12). `path` (e.g. `E:/My Projects`, blank = off), `daily_time` (`14:00`), `offline_fallback` (true = work from the copy when R: can't be reached), `folders` (extra folders, each with `source` and `backup`).
-- `tools.wire_diagram_builder`: path to `WireDiagramBuilder.exe`. The launch shortcuts in `tracker\rules.yaml` refer to it as `tool:wire_diagram_builder`; leave it empty to hide those buttons.
+- `tools.wire_diagram_builder`: path to `WireDiagramBuilder.exe`. The launch shortcuts in `tracker\rules.yaml` refer to it as `tool:wire_diagram_builder`; leave it empty to hide those buttons. It is started with `--project-folder <project folder>` automatically; a dict with its own `args` replaces that default.
 - A tool can also be a dict: `path`, `args` (a list, with the same `{project_folder}`/`{ident}` placeholders as the file templates) and `project_context: true` (write `.projectdata\project.json` into the project folder before the tool starts). A workflow step may add `launch_args` (extra arguments appended after the tool's own) and an `email_action` (`tool`, `args`, `requires`, `label`). The e-mail button only opens a pre-filled Outlook message for you to review and send; the hub never sends e-mail itself.
 
 `tracker\config.yaml` is local and not tracked by git; `tracker\config.example.yaml` is the template.
@@ -132,7 +132,7 @@ The scheduled task **ProjectTracker** runs the tracker on weekdays at 06:30, so 
 3. Click **Load unpacked** and choose `<ProjectHub folder>\chrome_extension`.
 4. Bookmark `http://localhost:8765`.
 
-The extension is version 2.0.0. After updating it, click **Reload** on **Project Hub Tab Groups** in `chrome://extensions`; it re-attaches to the hub tabs you already have open. If it doesn't, press F5 on the hub page.
+The extension is version 2.1.0 and supports any port on `localhost` or `127.0.0.1` by detecting the port from the open hub page. After updating it, click **Reload** on **Project Hub Tab Groups** in `chrome://extensions`; it re-attaches to the hub tabs you already have open. If it doesn't, press F5 on the hub page.
 
 **Open as tab group** now always ends with a message: "Tab group ... ready" with how many tabs it opened and how many already-open tabs it moved in, or the reason it failed. Loose tabs that are already open (for example from **Open all links**) are moved into the group instead of being skipped, which is why it used to need several tries. Clicking the button again adds any missing links to the existing group.
 
@@ -546,7 +546,7 @@ Ticks made outside the hub (typed directly in the `.md`) show up in the note but
 | An email went to the wrong step | Use the triage buttons, or set `email_overrides` in `tracker\state.json`. To pin the project's stage, use the Stage dropdown. |
 | A new assignment didn't create a project | You must be on the To: line (CC only is ignored). `me.name` or `me.email` in `config.yaml` must match how Outlook shows you. |
 | A note didn't update | Very long paths are handled automatically. Check that the file isn't open with unsaved changes elsewhere, and look in `output\last_run.log`. |
-| "Open as tab group" does nothing | The extension isn't loaded (see 1.7), or it was reloaded; click **Reload** on **Project Hub Tab Groups** in `chrome://extensions`, then refresh the hub page. The button always ends with a toast saying why it failed. |
+| "Open as tab group" does nothing | The extension isn't loaded (see 1.7), or it was reloaded; click **Reload** on **Project Hub Tab Groups** in `chrome://extensions`, then refresh the hub page. The extension supports any port, but the page must use `localhost` or `127.0.0.1`. The button always ends with a toast saying why it failed. |
 | A recurring task didn't add the next copy | The task must have a `🔁` rule and be ticked `[x]` or `[-]`. If an open copy with the same title, rule and due date already exists, no second copy is added. |
 | Save shows a conflict warning | The file changed elsewhere. Reload to see the latest version, or overwrite on purpose. |
 | Backup says "deletions held back" | Many files disappeared from R: at once (or part of R: couldn't be read), so the backup kept them. Check R:; if the deletions are real, the held files stay in the backup and can be removed by hand. |

@@ -12,7 +12,7 @@ Chrome extension that turns a Project Hub project page into a Chrome tab group, 
 ## Use it
 
 1. Start the hub (`run_hub.cmd`, or the `ProjectHub` scheduled task).
-2. Open a project page, for example `http://localhost:8765/p/0200000`.
+2. Open a project page, for example `http://localhost:8765/p/0200000`. The extension works on any port when you use `localhost` or `127.0.0.1` (for example, `http://localhost:8766`).
 3. Click **Open as tab group**.
 
 The extension asks the hub for the project's links, then either adds any missing links to the existing tab group whose title matches the project or creates a new group containing the hub page plus every link. Links that are already open as loose (ungrouped) tabs, for example after **Open all links**, are moved into the group instead of being skipped. Group titles look like `Acme SO-123456 / 0200000`.
@@ -21,4 +21,4 @@ Every click ends with a message at the bottom of the hub page: either "Tab group
 
 ## After updating
 
-When the files in this folder change, click **Reload** on *Project Hub Tab Groups* in `chrome://extensions`. Version 2.0.0 re-attaches itself to hub tabs that are already open. If the page says the old version is loaded, or that the extension isn't responding, press F5 on the hub tab.
+When the files in this folder change, click **Reload** on *Project Hub Tab Groups* in `chrome://extensions`. Version 2.1.0 re-attaches itself to hub tabs that are already open and detects the port from the hub tab's address. If the page says the old version is loaded, or that the extension isn't responding, press F5 on the hub tab.

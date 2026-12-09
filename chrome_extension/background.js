@@ -1,5 +1,4 @@
-const HUB = "http://localhost:8765";
-const HUB_MATCHES = ["http://localhost:8765/*", "http://127.0.0.1:8765/*"];
+const HUB_MATCHES = ["http://localhost/*", "http://127.0.0.1/*"];
 
 chrome.runtime.onInstalled.addListener(injectIntoOpenHubTabs);
 chrome.runtime.onStartup.addListener(injectIntoOpenHubTabs);
@@ -21,7 +20,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   const windowId = sender.tab ? sender.tab.windowId : chrome.windows.WINDOW_ID_CURRENT;
   const senderTabId = sender.tab ? sender.tab.id : null;
-  openGroup(message.key, windowId, senderTabId)
+  const hubOrigin = sender.url ? new URL(sender.url).origin : "";
+  openGroup(message.key, windowId, senderTabId, hubOrigin)
     .then((result) => sendResponse(Object.assign({ ok: true }, result)))
     .catch((error) => sendResponse({ ok: false, error: String(error && error.message ? error.message : error) }));
   return true;
@@ -48,8 +48,12 @@ function tabUrl(tab) {
   return tab.pendingUrl || tab.url || "";
 }
 
-async function openGroup(key, windowId, senderTabId) {
-  const response = await fetch(`${HUB}/api/project/${encodeURIComponent(key)}/links`, { cache: "no-store" });
+async function openGroup(key, windowId, senderTabId, hubOrigin) {
+  const origin = new URL(hubOrigin);
+  if (origin.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(origin.hostname)) {
+    throw new Error("Open the hub from http://localhost:<port> or http://127.0.0.1:<port>");
+  }
+  const response = await fetch(`${origin.origin}/api/project/${encodeURIComponent(key)}/links`, { cache: "no-store" });
   if (!response.ok) {
     throw new Error(`hub returned ${response.status}`);
   }
