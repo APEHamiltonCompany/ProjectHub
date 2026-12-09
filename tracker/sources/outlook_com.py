@@ -112,7 +112,7 @@ def save_item(entry_id: str, path: str) -> None:
     pythoncom.CoInitialize()
     try:
         namespace = win32com.client.Dispatch("Outlook.Application").GetNamespace("MAPI")
-        namespace.GetItemFromID(str(entry_id)).SaveAs(str(path), 3)
+        namespace.GetItemFromID(str(entry_id)).SaveAs(str(path), 9)
     finally:
         pythoncom.CoUninitialize()
 

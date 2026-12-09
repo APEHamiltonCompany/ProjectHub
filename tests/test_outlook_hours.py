@@ -171,5 +171,19 @@ class BackoffAndCalendarTests(unittest.TestCase):
         self.assertEqual(again[0].body_reads, 0)
 
 
+class SaveItemTests(unittest.TestCase):
+    def test_saves_unicode_msg(self):
+        item = mock.MagicMock()
+        outlook_app = mock.MagicMock()
+        outlook_app.GetNamespace.return_value.GetItemFromID.return_value = item
+        client = mock.MagicMock()
+        client.Dispatch.return_value = outlook_app
+        win32com = mock.MagicMock(client=client)
+        modules = {"pythoncom": mock.MagicMock(), "win32com": win32com, "win32com.client": client}
+        with mock.patch.dict("sys.modules", modules):
+            outlook_com.save_item("E1", "C:/x/a.msg")
+        item.SaveAs.assert_called_once_with("C:/x/a.msg", 9)
+
+
 if __name__ == "__main__":
     unittest.main()
