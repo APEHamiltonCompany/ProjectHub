@@ -2069,6 +2069,7 @@ def create_app(
             "ape_sheet": snapshot().get("ape_sheet") or {},
             "ms_project": schedule_view(),
             "backup_line": backup_line(),
+            "stale": stale_line(),
             "team_nav": bool(team_mod.conf(cfg).get("manager_mode")) or bool(team_nav_info().get("manager")),
         }
 
@@ -5313,6 +5314,43 @@ def create_app(
             return datetime.fromisoformat(value).astimezone().strftime("%a %d %b %H:%M")
         except (TypeError, ValueError):
             return ""
+
+    def last_run_error() -> str:
+        try:
+            with open(run_log, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                fh.seek(max(0, fh.tell() - 65536))
+                tail = fh.read().decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+        block = tail.rsplit("=== hub run", 1)[-1]
+        lines = [line.strip() for line in block.splitlines() if line.strip() and not line.startswith("=== hub run")]
+        errors = [line for line in lines if re.match(r"^[\w.]*(Error|Exception|Exit)\b", line) or "failed" in line.lower()]
+        return (errors or lines or [""])[-1][:300]
+
+    def stale_line() -> dict:
+        """Warn when refreshes keep failing: the last good snapshot is older than hub.stale_hours (default 2)."""
+        if not run_state["last_run"] or run_state["last_exit"] in (None, 0):
+            return {}
+        try:
+            hours = float((cfg.get("hub") or {}).get("stale_hours", 2))
+        except (TypeError, ValueError):
+            hours = 2.0
+        if hours <= 0:
+            return {}
+        generated = snapshot().get("generated") or ""
+        try:
+            when = datetime.fromisoformat(generated)
+        except ValueError:
+            when = None
+        now = datetime.now().astimezone()
+        if when is not None:
+            if when.tzinfo is None:
+                when = when.astimezone()
+            if now - when < timedelta(hours=hours):
+                return {}
+        since = when.strftime("%a %d %b %H:%M") if when else "never"
+        return {"since": since, "error": last_run_error()}
 
     def backup_line() -> dict:
         """Short status for the sidebar and the offline banners (no drive checks, so it's cheap)."""

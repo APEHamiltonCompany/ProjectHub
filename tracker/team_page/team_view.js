@@ -267,13 +267,22 @@
     }).join("") + "</ul>" : '<p class="tv-muted">Nothing overdue.</p>';
   }
 
+  function asOf(generated) {
+    var text = esc((generated || "").slice(0, 16).replace("T", " "));
+    var when = Date.parse(generated || "");
+    if (!isNaN(when) && Date.now() - when > 86400000) {
+      return '<span class="tv-stale" title="This engineer\'s hub has not finished a refresh for over a day">stale since ' + text + "</span>";
+    }
+    return text;
+  }
+
   function workload(rows, statuses) {
     return "<table class=\"tv-table\"><tr><th>Engineer</th><th>Projects</th><th>Overdue tasks</th><th>Data as of</th></tr>" +
       statuses.map(function (s) {
         var mine = rows.filter(function (r) { return r.ae === s.name; });
         var over = mine.reduce(function (n, r) { return n + (r.overdue || []).length; }, 0);
         return "<tr><td>" + esc(s.name) + (s.role ? " (" + esc(s.role) + ")" : "") + "</td><td>" + mine.length + "</td><td>" + over + "</td><td>" +
-          (s.missing ? "not published yet" : esc((s.generated || "").slice(0, 16).replace("T", " "))) + "</td></tr>";
+          (s.missing ? "not published yet" : asOf(s.generated)) + "</td></tr>";
       }).join("") + "</table>";
   }
 

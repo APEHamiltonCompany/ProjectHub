@@ -128,6 +128,8 @@ timezone: local
 hub:
   port: 8765
   refresh_minutes: 15
+  # Red "Stale data" banner when refreshes keep failing and the last good one is older than this (0 turns it off).
+  stale_hours: 2
   # Windows notification for new assignments.
   toast: true
 # Not currently used by the code.

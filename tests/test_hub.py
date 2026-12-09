@@ -4,8 +4,9 @@ import hashlib
 import json
 import sys
 import tempfile
+import time
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -358,6 +359,33 @@ class HubAppTests(unittest.TestCase):
         )
         response = self.post("/api/rerun", {})
         self.assertEqual(response.status_code, 200)
+
+    def _run_and_wait(self):
+        self.post("/api/rerun", {})
+        for _ in range(100):
+            if not self.client.get("/api/status", headers=HOST).get_json()["running"]:
+                break
+            time.sleep(0.05)
+
+    def test_stale_warning_only_after_failed_refresh(self):
+        page = self.client.get("/", headers=HOST).get_data(as_text=True)
+        self.assertNotIn("stale-banner", page)
+        app = create_app(self.config_path, port=8765, no_refresh=True, runner=lambda: 1)
+        app.testing = True
+        self.client, self.token = app.test_client(), app.config["HUB_TOKEN"]
+        self._run_and_wait()
+        page = self.client.get("/", headers=HOST).get_data(as_text=True)
+        self.assertIn("stale-banner", page)
+        self.assertIn("refresh failing since Tue 10 Nov 06:30", page)
+        snap = self.snapshot()
+        snap["generated"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.snapshot_path.write_text(json.dumps(snap), encoding="utf-8")
+        self.assertNotIn("stale-banner", self.client.get("/", headers=HOST).get_data(as_text=True))
+
+    def test_no_stale_warning_after_good_refresh(self):
+        self._run_and_wait()
+        self.assertEqual(self.runs, [1])
+        self.assertNotIn("stale-banner", self.client.get("/", headers=HOST).get_data(as_text=True))
 
     def test_note_toggle_and_conflict(self):
         text, _nl, _bom, _enc = notes.read_text(self.note)
